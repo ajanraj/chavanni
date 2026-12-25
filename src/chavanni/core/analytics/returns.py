@@ -1199,6 +1199,22 @@ def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | No
     units = abs(ev.quantity)
     if pt is not None:
         return units * pt.price
+    if ev.detail.get("nps_scheme_change"):
+        if ev.detail.get("change_amount") is not None:
+            try:
+                change_amount = Decimal(str(ev.detail["change_amount"]))
+            except (DecimalException, ValueError):
+                change_amount = ZERO
+            if change_amount > ZERO:
+                return change_amount
+        if ev.event_type == "TRANSFER_OUT" and units > ZERO:
+            prior_day = ev.trade_date - timedelta(days=1)
+            cps = replay_checkpoints(ledger, [prior_day])
+            series = cps.get((ev.account_id, ev.instrument_id))
+            if series:
+                prior_units, prior_cost = series[0][:2]
+                if prior_units > ZERO and prior_cost > ZERO:
+                    return prior_cost * min(Decimal("1"), units / prior_units)
     if ev.event_type in INFLOW_TYPES:
         return ev.amount + ev.fees
     return max(ZERO, ev.amount - ev.fees)
@@ -1389,15 +1405,70 @@ def twr_and_series(
         ):
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
-    # A credit can have several debits. Count each row once, even when the period
-    # ends before the credit or a source's purchase cost is unknown.
-    nps_gap_ids = {
-        ev.id
-        for group in _internal_moves(ledger, end, moves).nps_groups
-        if len({row.trade_date for row in group}) > 1
-        or not any(row.event_type == "TRANSFER_IN" for row in group)
-        for ev in group
-    }
+    shared_moves = _internal_moves(ledger, end, moves)
+    # An NPS scheme change is self-cancelling in TWR only when every leg is counted on
+    # the same day. Otherwise (cross-day gap, cutoff before credit, or a leg left out of
+    # TWR), net each group's counted legs per day at market value.
+    nps_group_by_event: dict[int, int] = {}
+    nps_gap_ids: set[int] = set()
+    for group_idx, group in enumerate(shared_moves.nps_groups):
+        same_day_counted = (
+            len({row.trade_date for row in group}) == 1
+            and all(
+                row.id in twr_internal and row.instrument_id not in twr_left_out
+                for row in group
+            )
+        )
+        for row in group:
+            nps_group_by_event[row.id] = group_idx
+            if not same_day_counted:
+                nps_gap_ids.add(row.id)
+    # Legacy NPS scheme changes without change_id: pair unambiguous same-day rows by
+    # (account_id, trade_date, src_id, dst_id) so fully counted pairs stay flow-free.
+    legacy_nps_groups: dict[tuple[int, date, int, int], list[LedgerEvent]] = defaultdict(list)
+    for ev in ledger.events:
+        if ev.trade_date > end or ev.id in nps_group_by_event:
+            continue
+        inst = ledger.instruments.get(ev.instrument_id)
+        if inst is None or inst.kind != "nps":
+            continue
+        detail = ev.detail if isinstance(ev.detail, dict) else {}
+        if not detail.get("nps_scheme_change") or detail.get("nps_charge"):
+            continue
+        if ev.event_type == "TRANSFER_OUT":
+            src_id, dst_id = ev.instrument_id, detail.get("to_instrument_id")
+        elif ev.event_type == "TRANSFER_IN":
+            src_id, dst_id = detail.get("from_instrument_id"), ev.instrument_id
+        else:
+            continue
+        if isinstance(src_id, int) and isinstance(dst_id, int):
+            legacy_nps_groups[(ev.account_id, ev.trade_date, src_id, dst_id)].append(ev)
+
+    def _row_counted_in_twr(row: LedgerEvent) -> bool:
+        acc = ledger.accounts.get(row.account_id)
+        inst = ledger.instruments.get(row.instrument_id)
+        return (
+            acc is not None
+            and acc.status != "superseded"
+            and acc.superseded_by is None
+            and (not pan or acc.owner_pan == pan)
+            and inst is not None
+            and inst.matches_bucket(bucket)
+            and row.instrument_id not in twr_left_out
+        )
+
+    next_group_idx = len(shared_moves.nps_groups)
+    for group in legacy_nps_groups.values():
+        same_day_counted = (
+            any(row.event_type == "TRANSFER_OUT" for row in group)
+            and any(row.event_type == "TRANSFER_IN" for row in group)
+            and all(_row_counted_in_twr(row) for row in group)
+        )
+        for row in group:
+            nps_group_by_event[row.id] = next_group_idx
+            if not same_day_counted:
+                nps_gap_ids.add(row.id)
+        next_group_idx += 1
     suppressed_share_credits = _suppressed_share_credit_ids(twr_rep)
     gift_match = family_gift_match(ledger, end) if pan is None else None
     gift_inside = gift_match.inside_units if gift_match is not None else {}
@@ -1406,6 +1477,7 @@ def twr_and_series(
     # aggregating them by date lets a same-day pair cancel exactly and links different days.
     inflows: dict[date, Decimal] = defaultdict(Decimal)
     outflows: dict[date, Decimal] = defaultdict(Decimal)
+    nps_group_day_flow: dict[tuple[int, date], Decimal] = defaultdict(Decimal)
 
     def add_flow(day: date, amount: Decimal) -> None:
         if amount < ZERO:
@@ -1437,12 +1509,21 @@ def twr_and_series(
             first_any_date = ev.trade_date
         if ev.instrument_id in twr_left_out:
             continue
-        from chavanni.core.nps import is_nps_internal_move
+        from chavanni.core.nps import is_nps_charge, is_nps_internal_move
 
         if is_nps_internal_move(ev.detail):
-            if ev.id in nps_gap_ids:
-                value = _matched_move_market_value(ledger, ev, pan=pan)
-                add_flow(ev.trade_date, value if ev.event_type == "TRANSFER_IN" else -value)
+            if not is_nps_charge(ev.detail):
+                if first_event_date is None or ev.trade_date < first_event_date:
+                    first_event_date = ev.trade_date
+                group_idx = nps_group_by_event.get(ev.id)
+                if group_idx is None:
+                    value = _matched_move_market_value(ledger, ev, pan=pan)
+                    if value != ZERO:
+                        add_flow(ev.trade_date, value if ev.event_type == "TRANSFER_IN" else -value)
+                elif ev.id in nps_gap_ids:
+                    value = _matched_move_market_value(ledger, ev, pan=pan)
+                    signed = value if ev.event_type == "TRANSFER_IN" else -value
+                    nps_group_day_flow[(group_idx, ev.trade_date)] += signed
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
@@ -1500,6 +1581,9 @@ def twr_and_series(
                 balance_interest.append(ev)
             elif ev.amount > ZERO:
                 add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
+    for (_group_idx, flow_day), net_flow in nps_group_day_flow.items():
+        if net_flow != ZERO:
+            add_flow(flow_day, net_flow)
     for (flow_day, flow_inst_id), net_units in inside_net_units.items():
         if net_units == ZERO:
             continue
