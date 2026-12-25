@@ -595,6 +595,13 @@ _RULES: tuple[TaxRule, ...] = (
         ("No rate, holding period or exemption is applied by the app to these sales.",),
         unsupported=True,
     ),
+    TaxRule(
+        "listing_not_known_by_hand", None, None, None, None, "work this out by hand",
+        "unverified", "custom-assets-and-bonds",
+        "Chavanni does not know whether this share or ETF is listed in India; answer in Quality or Holdings, or work this sale out by hand.",
+        ("No rate, holding period or exemption is applied by the app until the listing is known.",),
+        unsupported=True,
+    ),
 )
 TAX_RULES: dict[str, TaxRule] = {rule.id: rule for rule in _RULES}
 
