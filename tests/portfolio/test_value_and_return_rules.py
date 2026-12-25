@@ -300,6 +300,42 @@ def test_twr_price_buy_at_new_trade_price_is_100_percent(tmp_path: Path) -> None
     assert res.twr_pct == Decimal("100.0")
 
 
+def test_twr_puts_a_days_loss_on_all_the_money_in_that_day(tmp_path: Path) -> None:
+    """₹1,000 held, ₹99,000 bought at 100, and the day closes 0.5% down: -0.5%, not -50%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-03-02", "10", "100", "1000.00")
+    _event(conn, acc, inst, "BUY", "2026-06-01", "990", "100", "99000.00")
+    _price(conn, inst, "2026-03-02", "100")
+    _price(conn, inst, "2026-05-31", "100")
+    _price(conn, inst, "2026-06-01", "99.5")
+    _price(conn, inst, "2026-12-09", "99.5")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("-0.5")
+
+
+def test_twr_gain_before_new_money_belongs_to_what_was_held(tmp_path: Path) -> None:
+    """₹1,000 grows 20% by 19 May; ₹99,000 arrives the next day at the same price: +20%."""
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, primary=True)
+    acc = _account(conn, PAN_A)
+    inst = _inst(conn)
+    _event(conn, acc, inst, "BUY", "2026-03-02", "10", "100", "1000.00")
+    _event(conn, acc, inst, "BUY", "2026-05-20", "825", "120", "99000.00")
+    _price(conn, inst, "2026-03-02", "100")
+    _price(conn, inst, "2026-04-30", "100")
+    _price(conn, inst, "2026-05-19", "120")
+    _price(conn, inst, "2026-12-09", "120")
+    ledger = load_ledger(conn)
+    res = twr_and_series(ledger, date(2026, 3, 2), date(2026, 12, 9), replay=replay_lots(ledger))
+    conn.close()
+    assert res.twr_pct == Decimal("20.0")
+
+
 def test_twr_split_price_is_adjusted_and_chart_has_no_jump(tmp_path: Path) -> None:
     """Last price 100 on 1 Mar; 1:10 split 1 Jun; buy 100 at 10 on 3 Aug; price 10 in December."""
     cfg, conn = _setup(tmp_path)

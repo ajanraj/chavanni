@@ -8,6 +8,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
 
 ### Fixed
+- **Summary:** Portfolio TWR no longer shows a large false gain or loss when you buy much more than you already held, or trade within a day, by [Karan Sharma](https://github.com/mr-karan).
 - **Summary:** Monthly Cashflows no longer counts a repeat statement with unchanged holdings as new money in, by [AjanRaj](https://github.com/ajanraj) (#348).
 - **Inbox:** in Quartz, Glaze and Sodium, the note saying what an import still needs is readable again instead of one letter per line.
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).

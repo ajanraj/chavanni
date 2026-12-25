@@ -1225,12 +1225,14 @@ def _portfolio_values_on_dates(
     exclude_instruments: Collection[int] = (),
     price_needed_on: Collection[date] = (),
     old_price_ids: set[int] | None = None,
+    next_day_price_on: Collection[date] = (),
 ) -> list[tuple[Decimal, Decimal]]:
     """Return (market_value, net_invested) for each sorted unique date using ONE replay pass.
 
     `exclude_instruments` leaves out the whole history of those instruments, as `portfolio_cashflows`
     does for their flows. Valuation uses one shared `price_on()` for stored and trade prices.
     `old_price_ids` collects the instruments that had no price near a date in `price_needed_on`.
+    On a date in `next_day_price_on`, an instrument with only an old price takes the next day's.
     """
     if not dates:
         return []
@@ -1271,6 +1273,16 @@ def _portfolio_values_on_dates(
                     pt = price_after(
                         ledger, inst_id, d, pan=pan, account_id=acc_id
                     )
+                if d in next_day_price_on and (
+                    pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
+                ):
+                    next_day = d + timedelta(days=1)
+                    next_pt = price_on(ledger, inst_id, next_day, pan=pan, account_id=acc_id)
+                    # A price from after a split or bonus is not for the units held today.
+                    if next_pt is not None and next_pt.as_of == next_day and not any(
+                        ca.ex_date == next_day for ca in ledger.corporate_actions.get(inst_id, [])
+                    ):
+                        pt = next_pt
                 px_cache[cache_key] = pt.price if pt is not None else None
                 if (
                     old_price_ids is not None
@@ -1378,7 +1390,15 @@ def twr_and_series(
     gift_unclear = gift_match.unclear_event_ids if gift_match is not None else frozenset()
     # Group external cashflows by date. Inside gift units move between dates at market value;
     # aggregating them by date lets a same-day pair cancel exactly and links different days.
-    flows_by_date: dict[date, Decimal] = defaultdict(Decimal)
+    inflows: dict[date, Decimal] = defaultdict(Decimal)
+    outflows: dict[date, Decimal] = defaultdict(Decimal)
+
+    def add_flow(day: date, amount: Decimal) -> None:
+        if amount < ZERO:
+            outflows[day] -= amount
+        else:
+            inflows[day] += amount
+
     inside_net_units: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     inside_fallback: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -1415,9 +1435,9 @@ def twr_and_series(
             if move.out_date != move.in_date:
                 value = _matched_move_market_value(ledger, ev, pan=pan)
                 if ev.id == move.out_event_id:
-                    flows_by_date[ev.trade_date] -= value
+                    add_flow(ev.trade_date, -value)
                 else:
-                    flows_by_date[ev.trade_date] += value
+                    add_flow(ev.trade_date, value)
             continue
         if _merger_out_event(ev) and inst.effective_kind == "mutual_fund":
             # An outgoing merger row is internal only when its credit is internal too (handled
@@ -1426,7 +1446,7 @@ def twr_and_series(
                 ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
             )
             value = abs(ev.quantity) * pt.price if pt is not None else max(ZERO, ev.amount - ev.fees)
-            flows_by_date[ev.trade_date] -= value
+            add_flow(ev.trade_date, -value)
             continue
         inside = gift_inside.get(ev.id, ZERO)
         if ev.event_type in INFLOW_TYPES:
@@ -1439,7 +1459,7 @@ def twr_and_series(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] += inside
                 inside_fallback[key_day] += inside_part
-            flows_by_date[ev.trade_date] += outside
+            add_flow(ev.trade_date, outside)
         elif ev.event_type in OUTFLOW_TYPES:
             base_value = max(ZERO, ev.amount - ev.fees)
             outside = (
@@ -1450,18 +1470,18 @@ def twr_and_series(
                 key_day = (ev.trade_date, ev.instrument_id)
                 inside_net_units[key_day] -= inside
                 inside_fallback[key_day] -= inside_part
-            flows_by_date[ev.trade_date] -= outside
+            add_flow(ev.trade_date, -outside)
         elif ev.event_type == "INTEREST":
             if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
-                flows_by_date[ev.trade_date] -= max(ZERO, ev.amount - ev.fees)
+                add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
     for (flow_day, flow_inst_id), net_units in inside_net_units.items():
         if net_units == ZERO:
             continue
         pt = price_on(ledger, flow_inst_id, flow_day, pan=pan)
         if pt is not None:
-            flows_by_date[flow_day] += net_units * pt.price
+            add_flow(flow_day, net_units * pt.price)
         else:
-            flows_by_date[flow_day] += inside_fallback[(flow_day, flow_inst_id)]
+            add_flow(flow_day, inside_fallback[(flow_day, flow_inst_id)])
 
     if first_event_date is None:
         if first_any_date is None:
@@ -1495,7 +1515,11 @@ def twr_and_series(
             points=[point],
         )
 
-    dates = _sample_dates(eff_start, end, set(flows_by_date.keys()))
+    # The day before new money arrives is valued too, so gains since the last sample are not
+    # divided by money that was not there yet. Without a recent price that day, the arrival day's
+    # price stands in: the change since the old price belongs to what was held before.
+    before_inflows = {d - timedelta(days=1) for d, amount in inflows.items() if amount}
+    dates = _sample_dates(eff_start, end, inflows.keys() | outflows.keys() | before_inflows)
     bench_id = _benchmark_instrument_id(ledger)
     bench_start = (
         latest_price(ledger, bench_id, eff_start, max_step_back_days=15) if bench_id else None
@@ -1535,13 +1559,22 @@ def twr_and_series(
                 pan=pan,
                 bucket=bucket,
                 # The price on the last day has its own `price_stale` rule.
-                price_needed_on=({eff_start} | {d for d, flow in flows_by_date.items() if flow})
+                price_needed_on=(
+                    {eff_start}
+                    | {d for flows in (inflows, outflows) for d, amount in flows.items() if amount}
+                )
                 - {end},
                 old_price_ids=old_price_ids,
+                next_day_price_on=before_inflows,
             )
             chain_values = (
                 _portfolio_values_on_dates(
-                    ledger, dates, pan=pan, bucket=bucket, exclude_instruments=twr_left_out
+                    ledger,
+                    dates,
+                    pan=pan,
+                    bucket=bucket,
+                    exclude_instruments=twr_left_out,
+                    next_day_price_on=before_inflows,
                 )
                 if twr_left_out
                 else values
@@ -1551,10 +1584,14 @@ def twr_and_series(
                 val, inv = values[i]
                 chain_val = chain_values[i][0]
                 if i > 0:
-                    net_flow = flows_by_date.get(d, ZERO)
                     if prev_val > ZERO:
                         linked = True
-                        sub_return = (chain_val - net_flow) / prev_val
+                        # Money in counts from the start of the day and money out until its end.
+                        # Dividing by `prev_val` alone would put the day's change on new money
+                        # onto what was held before, however small that was.
+                        sub_return = (chain_val + outflows.get(d, ZERO)) / (
+                            prev_val + inflows.get(d, ZERO)
+                        )
                         if sub_return > ZERO:
                             cumulative_factor *= sub_return
                 prev_val = chain_val
