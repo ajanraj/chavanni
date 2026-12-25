@@ -5,6 +5,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 ## [Unreleased]
 
 ### Added
+- **Exchange rates:** daily USD → INR rates from State Bank of India's TT buying rate (via `sbi-fx-ratekeeper`, with a bundled copy and manual overrides in **Settings → Sync & Backups**), ready for upcoming foreign-currency share support. The download runs only when your ledger has a foreign-currency trade.
 - **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed

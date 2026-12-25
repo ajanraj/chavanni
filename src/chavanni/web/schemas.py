@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictBool, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 
 from chavanni.core.settings import MCP_TOKEN_MAX_DAYS
 
@@ -4428,3 +4436,58 @@ class WebhookTestResponse(BaseModel):
     status_code: int | None = None
     error: str | None = None
     tested_at: str
+
+
+class FxRateEntryDto(BaseModel):
+    base: str
+    quote: str
+    as_of: str
+    source: str
+    source_label: str
+    rate: str
+    source_ref: str | None = None
+
+
+class FxRateLookupDto(BaseModel):
+    base: str
+    quote: str
+    requested_date: str
+    found: bool
+    as_of: str | None = None
+    rate: str | None = None
+    source: str | None = None
+    source_label: str | None = None
+    source_ref: str | None = None
+    carried_back_days: int | None = None
+
+
+class FxRatesOverviewResponse(BaseModel):
+    base: str
+    quote: str
+    feed_enabled: bool
+    has_foreign_trades: bool
+    bundled_first_date: str | None = None
+    bundled_last_date: str | None = None
+    bundled_days: int
+    saved_sbi_days: int
+    saved_sbi_last_date: str | None = None
+    lookup: FxRateLookupDto | None = None
+    manual_rates: list[FxRateEntryDto] = Field(default_factory=list)
+    recent_rates: list[FxRateEntryDto] = Field(default_factory=list)
+
+
+class ManualFxRateRequest(BaseModel):
+    base: str = Field(default="USD", min_length=3, max_length=3)
+    as_of: str = Field(..., min_length=10, max_length=10)
+    rate: str = Field(..., min_length=1, max_length=32)
+
+    @field_validator("rate", mode="before")
+    @classmethod
+    def _require_string_rate(cls, value: object) -> str:
+        if not isinstance(value, str):
+            raise ValueError("Rate must be passed as a decimal string, not a JSON number.")
+        return value
+
+
+class DeleteManualFxRateResponse(BaseModel):
+    deleted: bool

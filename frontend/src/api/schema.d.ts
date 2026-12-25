@@ -2148,6 +2148,41 @@ export interface paths {
         patch: operations["update_broker_recipe_api_api_settings_recipes__recipe_id__patch"];
         trace?: never;
     };
+    "/api/fx-rates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Fx Rates */
+        get: operations["get_fx_rates_api_fx_rates_get"];
+        /** Put Manual Fx Rate */
+        put: operations["put_manual_fx_rate_api_fx_rates_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fx-rates/{base}/{as_of}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Manual Fx Rate */
+        delete: operations["remove_manual_fx_rate_api_fx_rates__base___as_of__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/update": {
         parameters: {
             query?: never;
@@ -4756,6 +4791,11 @@ export interface components {
              */
             confirm_shortfall: boolean;
         };
+        /** DeleteManualFxRateResponse */
+        DeleteManualFxRateResponse: {
+            /** Deleted */
+            deleted: boolean;
+        };
         /** DeletedFilesResponse */
         DeletedFilesResponse: {
             /** Deleted */
@@ -5371,6 +5411,72 @@ export interface components {
             trust_units_value: string | null;
             /** Stocks Count */
             stocks_count: number;
+        };
+        /** FxRateEntryDto */
+        FxRateEntryDto: {
+            /** Base */
+            base: string;
+            /** Quote */
+            quote: string;
+            /** As Of */
+            as_of: string;
+            /** Source */
+            source: string;
+            /** Source Label */
+            source_label: string;
+            /** Rate */
+            rate: string;
+            /** Source Ref */
+            source_ref?: string | null;
+        };
+        /** FxRateLookupDto */
+        FxRateLookupDto: {
+            /** Base */
+            base: string;
+            /** Quote */
+            quote: string;
+            /** Requested Date */
+            requested_date: string;
+            /** Found */
+            found: boolean;
+            /** As Of */
+            as_of?: string | null;
+            /** Rate */
+            rate?: string | null;
+            /** Source */
+            source?: string | null;
+            /** Source Label */
+            source_label?: string | null;
+            /** Source Ref */
+            source_ref?: string | null;
+            /** Carried Back Days */
+            carried_back_days?: number | null;
+        };
+        /** FxRatesOverviewResponse */
+        FxRatesOverviewResponse: {
+            /** Base */
+            base: string;
+            /** Quote */
+            quote: string;
+            /** Feed Enabled */
+            feed_enabled: boolean;
+            /** Has Foreign Trades */
+            has_foreign_trades: boolean;
+            /** Bundled First Date */
+            bundled_first_date?: string | null;
+            /** Bundled Last Date */
+            bundled_last_date?: string | null;
+            /** Bundled Days */
+            bundled_days: number;
+            /** Saved Sbi Days */
+            saved_sbi_days: number;
+            /** Saved Sbi Last Date */
+            saved_sbi_last_date?: string | null;
+            lookup?: components["schemas"]["FxRateLookupDto"] | null;
+            /** Manual Rates */
+            manual_rates?: components["schemas"]["FxRateEntryDto"][];
+            /** Recent Rates */
+            recent_rates?: components["schemas"]["FxRateEntryDto"][];
         };
         /** GainSectionTotalDto */
         GainSectionTotalDto: {
@@ -6947,6 +7053,18 @@ export interface components {
              * @default false
              */
             confirm_shared_folio: boolean;
+        };
+        /** ManualFxRateRequest */
+        ManualFxRateRequest: {
+            /**
+             * Base
+             * @default USD
+             */
+            base: string;
+            /** As Of */
+            as_of: string;
+            /** Rate */
+            rate: string;
         };
         /** MappingQuestionsDto */
         MappingQuestionsDto: {
@@ -14764,6 +14882,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrokerRecipeDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_fx_rates_api_fx_rates_get: {
+        parameters: {
+            query?: {
+                base?: string;
+                as_of?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FxRatesOverviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_manual_fx_rate_api_fx_rates_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualFxRateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FxRateEntryDto"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_manual_fx_rate_api_fx_rates__base___as_of__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                base: string;
+                as_of: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteManualFxRateResponse"];
                 };
             };
             /** @description Validation Error */
