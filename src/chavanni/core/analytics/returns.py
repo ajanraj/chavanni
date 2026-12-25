@@ -1273,9 +1273,16 @@ def _portfolio_values_on_dates(
                     pt = price_after(
                         ledger, inst_id, d, pan=pan, account_id=acc_id
                     )
-                if d in next_day_price_on and (
-                    pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
+                is_old = pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS
+                # Before the next day's price stands in, which would make an old one look recent.
+                if (
+                    is_old
+                    and old_price_ids is not None
+                    and d in price_needed_on
+                    and ledger.instruments[inst_id].kind in _DATED_PRICE_KINDS
                 ):
+                    old_price_ids.add(inst_id)
+                if is_old and d in next_day_price_on:
                     next_day = d + timedelta(days=1)
                     next_pt = price_on(ledger, inst_id, next_day, pan=pan, account_id=acc_id)
                     # A price from after a split or bonus is not for the units held today.
@@ -1284,13 +1291,6 @@ def _portfolio_values_on_dates(
                     ):
                         pt = next_pt
                 px_cache[cache_key] = pt.price if pt is not None else None
-                if (
-                    old_price_ids is not None
-                    and d in price_needed_on
-                    and ledger.instruments[inst_id].kind in _DATED_PRICE_KINDS
-                    and (pt is None or abs((d - pt.as_of).days) > _OLD_PRICE_DAYS)
-                ):
-                    old_price_ids.add(inst_id)
             px = px_cache[cache_key]
             total_val += valued_units * px if px is not None else cost
         out.append((total_val, total_cost))
@@ -1399,6 +1399,9 @@ def twr_and_series(
         else:
             inflows[day] += amount
 
+    # Interest added to an EPF, PPF or FD balance arrives on one day but was earned before it.
+    balance_interest: list[LedgerEvent] = []
+    first_date_by_holding: dict[tuple[int, int], date] = {}
     inside_net_units: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     inside_fallback: dict[tuple[date, int], Decimal] = defaultdict(Decimal)
     first_event_date: date | None = None
@@ -1426,6 +1429,10 @@ def twr_and_series(
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date
+        holding = (ev.account_id, ev.instrument_id)
+        first_date_by_holding[holding] = min(
+            ev.trade_date, first_date_by_holding.get(holding, ev.trade_date)
+        )
         if ev.id in gift_unclear:
             continue
         move = known_move_by_event.get(ev.id)
@@ -1472,7 +1479,9 @@ def twr_and_series(
                 inside_fallback[key_day] -= inside_part
             add_flow(ev.trade_date, -outside)
         elif ev.event_type == "INTEREST":
-            if inst.kind not in CASH_LEDGER_KINDS and ev.amount > ZERO:
+            if inst.kind in CASH_LEDGER_KINDS:
+                balance_interest.append(ev)
+            elif ev.amount > ZERO:
                 add_flow(ev.trade_date, -max(ZERO, ev.amount - ev.fees))
     for (flow_day, flow_inst_id), net_units in inside_net_units.items():
         if net_units == ZERO:
@@ -1482,6 +1491,14 @@ def twr_and_series(
             add_flow(flow_day, net_units * pt.price)
         else:
             add_flow(flow_day, inside_fallback[(flow_day, flow_inst_id)])
+    # Interest on a holding's first day was not earned by anything counted before that day.
+    credited: dict[date, Decimal] = defaultdict(Decimal)
+    for ev in balance_interest:
+        if (
+            ev.amount > ZERO
+            and first_date_by_holding[(ev.account_id, ev.instrument_id)] < ev.trade_date
+        ):
+            credited[ev.trade_date] += ev.amount
 
     if first_event_date is None:
         if first_any_date is None:
@@ -1588,9 +1605,13 @@ def twr_and_series(
                         linked = True
                         # Money in counts from the start of the day and money out until its end.
                         # Dividing by `prev_val` alone would put the day's change on new money
-                        # onto what was held before, however small that was.
-                        sub_return = (chain_val + outflows.get(d, ZERO)) / (
-                            prev_val + inflows.get(d, ZERO)
+                        # onto what was held before, however small that was. Interest credited to
+                        # a balance that day is linked first: the new money did not earn it.
+                        start_val = prev_val + credited.get(d, ZERO)
+                        sub_return = (
+                            (start_val / prev_val)
+                            * (chain_val + outflows.get(d, ZERO))
+                            / (start_val + inflows.get(d, ZERO))
                         )
                         if sub_return > ZERO:
                             cumulative_factor *= sub_return
