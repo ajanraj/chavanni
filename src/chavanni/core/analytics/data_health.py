@@ -122,6 +122,7 @@ FEED_LABELS: dict[str, str] = {
     "sync-bhavcopy": "NSE Bhavcopy",
     "sync-corporate-actions": "Corporate actions (NSE & BSE)",
     "sync-benchmark": "Nifty 50",
+    "sync-fx-rates": "SBI Exchange Rates",
 }
 
 # Look-through coverage reasons shown on Data Health. `not_equity` is deliberately omitted: a
@@ -447,6 +448,10 @@ def _feed_stale_limit(job_name: str, limits: Mapping[str, int]) -> int:
         return int(limits["nse_bhavcopy"])
     if job_name == "sync-corporate-actions":
         return int(limits.get("corporate_actions", limits.get("nse_bhavcopy", 4)))
+    if job_name == "sync-fx-rates":
+        from chavanni.core.fx import MAX_FX_LOOKBACK_DAYS
+
+        return MAX_FX_LOOKBACK_DAYS
     return max(int(limits["amfi_nav"]), 5)
 
 
@@ -457,18 +462,24 @@ def _feed_facts(
     today: date,
     pan_id: str | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    from chavanni.core.fx import has_foreign_trades
     from chavanni.core.settings import get_app_settings
 
-    ca_sync_enabled = (
-        get_app_settings(conn).get("sched_sync_corporate_actions_enabled", "true") == "true"
-    )
+    settings = get_app_settings(conn)
+    ca_sync_enabled = settings.get("sched_sync_corporate_actions_enabled", "true") == "true"
+    fx_needed = has_foreign_trades(conn)
+    fx_sync_enabled = settings.get("sched_sync_fx_rates_enabled", "true") == "true"
     feeds: list[dict[str, Any]] = []
     items: list[dict[str, Any]] = []
     for job_name, label in FEED_LABELS.items():
+        if job_name == "sync-fx-rates" and not fx_needed:
+            continue
         data_date = latest_feed_data_date(conn, job_name)
         age = (today - data_date).days if data_date else None
         limit = _feed_stale_limit(job_name, limits)
         if job_name == "sync-corporate-actions" and not ca_sync_enabled and data_date is None:
+            stale = False
+        elif job_name == "sync-fx-rates" and not fx_sync_enabled:
             stale = False
         else:
             stale = age is None or age > limit
@@ -514,19 +525,32 @@ def _feed_facts(
                 if data_date and age is not None
                 else f"No data date is recorded; the limit is {limit} days."
             )
+            if job_name == "sync-fx-rates":
+                stale_label = (
+                    "No exchange-rate data yet"
+                    if data_date is None
+                    else "Exchange-rate data is old"
+                )
+                stale_explanation = (
+                    "Exchange rates are missing or older than the 7-day carry-back window. "
+                    "Run the SBI exchange-rate sync in Settings → Sync & Backups."
+                )
+            else:
+                stale_label = "No price data yet" if data_date is None else "Price data is old"
+                stale_explanation = (
+                    "The data is missing or older than the limit for this feed. Run the feed "
+                    "sync in Settings → Sync & Backups so prices and returns use current data."
+                )
             items.append(
                 _item(
                     key=f"feed_stale:{job_name}",
                     category="feed",
                     code="feed_stale",
-                    label="No price data yet" if data_date is None else "Price data is old",
+                    label=stale_label,
                     state="unknown",
                     subject=label,
                     subject_kind="feed",
-                    explanation=(
-                        "The data is missing or older than the limit for this feed. Run the feed "
-                        "sync in Settings → Sync & Backups so prices and returns use current data."
-                    ),
+                    explanation=stale_explanation,
                     detail=detail,
                     link_path=_link("/inbox", pan_id=pan_id, tab="jobs", job=job_name),
                     link_label="Run the sync",
