@@ -236,15 +236,268 @@ class TwrSeries:
     old_price_ids: frozenset[int] = frozenset()
 
 
-def _xnpv(rate: float, cashflows: list[tuple[float, float]]) -> float:
-    return sum(amt / ((1.0 + rate) ** t) for t, amt in cashflows)
+def _xnpv_deriv_scaled(
+    u: float, pts: list[tuple[float, float]], order: int = 0
+) -> tuple[float, float]:
+    """Return `(exp(-m) * g^(order)(u), scale)` for `g(u) = sum(c_i * exp(-u * t_i))`.
+
+    Factoring out `m = max(-u * t_i)` avoids float overflow/underflow for any horizon `t_i`
+    and rate `u = ln(1 + r)` while keeping the exact signs and zeros of `g^(order)(u)`.
+    """
+    m = max(-u * t for t, _ in pts)
+    val = 0.0
+    scale = 0.0
+    for t, c in pts:
+        e = math.exp(-u * t - m)
+        coeff = c * ((-t) ** order) if order else c
+        term = coeff * e
+        val += term
+        scale += abs(term)
+    return val, scale
+
+
+def _eval_xnpv_decimal(
+    u_d: Decimal, t_dec: list[tuple[Decimal, Decimal]]
+) -> tuple[Decimal, Decimal, Decimal, Decimal]:
+    """Evaluate `(g_scaled, g'_scaled, g''_scaled, scale)` in the caller's Decimal context."""
+    m = max(-u_d * t for t, _ in t_dec)
+    g = ZERO
+    gp = ZERO
+    gpp = ZERO
+    sc = ZERO
+    for t, c in t_dec:
+        e = (-u_d * t - m).exp()
+        term = c * e
+        g += term
+        gp -= t * term
+        gpp += t * t * term
+        sc += abs(term)
+    return g, gp, gpp, sc
+
+
+def _eval_point_decimal(
+    u_d: Decimal, norm_dec: list[tuple[int, Decimal]]
+) -> tuple[Decimal, Decimal] | None:
+    """Evaluate `(g_scaled, scale)` at exact Decimal `u_d` in 60-digit precision."""
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            g, _gp, _gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+            return g, sc
+    except (DecimalException, OverflowError, ValueError):
+        return None
+
+
+def _confirm_zero_decimal(
+    u_val: float, norm_dec: list[tuple[int, Decimal]], *, exact_u: Decimal | None = None
+) -> tuple[float | None, float | None]:
+    """Check whether `u_val` (or `exact_u`) is a genuine zero of `g(u)` in 60-digit Decimal.
+
+    Returns `(confirmed_u, decimal_sign_float)`. When not an exact zero, `decimal_sign_float`
+    preserves the true non-zero sign so adjacent intervals can still bracket a nearby root.
+    """
+    u_d = exact_u if exact_u is not None else Decimal(str(u_val))
+    res = _eval_point_decimal(u_d, norm_dec)
+    if res is None:
+        return None, None
+    g, sc = res
+    if sc > ZERO and abs(g) <= Decimal("1e-40") * sc:
+        return float(u_d), 0.0
+    return None, (1.0 if g > ZERO else (-1.0 if g < ZERO else 0.0))
+
+
+def _confirm_tangent_root_decimal(
+    u_init: float, norm_dec: list[tuple[int, Decimal]], u_min: float, u_max: float
+) -> float | None:
+    """Confirm a candidate tangent (even-multiplicity) root at `g'(u) = 0` in 60-digit Decimal.
+
+    Prevents float64 rounding near a local extremum from inventing a root when none exists
+    (e.g. `[-100, 220, -121.000000001]`), while accepting exact repeated roots (`[-100, 220, -121]`).
+    Odd-multiplicity roots cross zero and are resolved precisely by `_bisect_xnpv_decimal`.
+    """
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            u_d = Decimal(str(u_init))
+            lo_d = Decimal(str(max(u_min, u_init - 0.1)))
+            hi_d = Decimal(str(min(u_max, u_init + 0.1)))
+            for _ in range(40):
+                g, gp, gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+                if gpp == ZERO:
+                    break
+                step = gp / gpp
+                nxt = u_d - step
+                if nxt < lo_d or nxt > hi_d:
+                    break
+                u_d = nxt
+                if abs(step) < Decimal("1e-45"):
+                    break
+            g, _gp, _gpp, sc = _eval_xnpv_decimal(u_d, t_dec)
+            if sc > ZERO and abs(g) <= Decimal("1e-40") * sc:
+                # Only treat as a tangent root if g does not change sign across u_d;
+                # odd-multiplicity roots (e.g. 3rd/5th order) cross zero cleanly in bisection.
+                eps = Decimal("1e-6")
+                g_left, _, _, _ = _eval_xnpv_decimal(max(lo_d, u_d - eps), t_dec)
+                g_right, _, _, _ = _eval_xnpv_decimal(min(hi_d, u_d + eps), t_dec)
+                if g_left * g_right >= ZERO:
+                    return float(u_d)
+    except (DecimalException, OverflowError, ValueError):
+        return None
+    return None
+
+
+def _bisect_xnpv_decimal(
+    lo: float,
+    hi: float,
+    norm_dec: list[tuple[int, Decimal]],
+    *,
+    lo_dec: Decimal | None = None,
+    hi_dec: Decimal | None = None,
+) -> float | None:
+    """Verify a genuine sign change on `[lo, hi]` and bisect to high precision in 60-digit Decimal.
+
+    Filters out spurious float64 rounding sign flips around high-order roots (e.g. multiplicity 5)
+    while resolving arbitrarily close distinct roots accurately.
+    """
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            ctx.Emax = 999_999_999
+            ctx.Emin = -999_999_999
+            t_dec = [(Decimal(days) / Decimal(365), c) for days, c in norm_dec]
+            lo_d = lo_dec if lo_dec is not None else Decimal(str(lo))
+            hi_d = hi_dec if hi_dec is not None else Decimal(str(hi))
+            glo, _, _, slo = _eval_xnpv_decimal(lo_d, t_dec)
+            ghi, _, _, shi = _eval_xnpv_decimal(hi_d, t_dec)
+            if slo > ZERO and abs(glo) <= Decimal("1e-40") * slo:
+                return float(lo_d)
+            if shi > ZERO and abs(ghi) <= Decimal("1e-40") * shi:
+                return float(hi_d)
+            if glo * ghi >= ZERO:
+                return None
+            for _ in range(90):
+                mid_d = (lo_d + hi_d) / Decimal(2)
+                gmid, _, _, _ = _eval_xnpv_decimal(mid_d, t_dec)
+                if gmid == ZERO or (hi_d - lo_d) < Decimal("1e-20"):
+                    return float(mid_d)
+                if glo * gmid < ZERO:
+                    hi_d = mid_d
+                else:
+                    lo_d, glo = mid_d, gmid
+            return float((lo_d + hi_d) / Decimal(2))
+    except (DecimalException, OverflowError, ValueError):
+        return None
+
+
+def _bisect_xnpv_deriv(
+    pts: list[tuple[float, float]], lo: float, hi: float, flo: float, order: int
+) -> float:
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        fmid, sc = _xnpv_deriv_scaled(mid, pts, order)
+        if not math.isfinite(fmid):
+            break
+        if (sc > 0.0 and abs(fmid) <= 1e-14 * sc) or (hi - lo) < 1e-14:
+            return mid
+        if flo * fmid < 0.0:
+            hi = mid
+        else:
+            lo, flo = mid, fmid
+    return 0.5 * (lo + hi)
+
+
+def _find_xnpv_zeros(
+    pts: list[tuple[float, float]],
+    grid: list[float],
+    order: int,
+    max_order: int,
+    norm_dec: list[tuple[int, Decimal]],
+    u_min: float,
+    u_max: float,
+) -> list[float]:
+    """Recursively isolate zeros of `g^(order)(u)` using higher-derivative critical points."""
+    if order < max_order:
+        crits = _find_xnpv_zeros(pts, grid, order + 1, max_order, norm_dec, u_min, u_max)
+        sample_u = sorted(set(grid) | set(crits))
+    else:
+        crits = []
+        sample_u = grid
+
+    vals = [_xnpv_deriv_scaled(u, pts, order) for u in sample_u]
+    crit_set = set(crits)
+    roots: list[float] = []
+    confirmed_zeros: set[int] = set()
+    u_min_dec: Decimal | None = None
+    u_max_dec: Decimal | None = None
+    if order == 0:
+        with localcontext() as ctx:
+            ctx.prec = 60
+            u_min_dec = Decimal("1e-6").ln()
+            u_max_dec = Decimal("101").ln()
+
+    for idx, (u, (f, sc)) in enumerate(zip(sample_u, vals, strict=True)):
+        if not math.isfinite(f) or sc <= 0.0:
+            continue
+        if order == 0:
+            if u in crit_set and abs(f) <= 1e-8 * sc:
+                confirmed = _confirm_tangent_root_decimal(u, norm_dec, u_min, u_max)
+                if confirmed is not None:
+                    roots.append(confirmed)
+                    confirmed_zeros.add(idx)
+                    continue
+            if abs(f) <= 1e-12 * sc:
+                exact_u = (
+                    u_min_dec
+                    if idx == 0
+                    else (u_max_dec if idx == len(sample_u) - 1 else None)
+                )
+                confirmed, dec_sign = _confirm_zero_decimal(u, norm_dec, exact_u=exact_u)
+                if confirmed is not None:
+                    roots.append(confirmed)
+                    confirmed_zeros.add(idx)
+                elif dec_sign is not None and dec_sign != 0.0:
+                    # Replace float64 cancellation zero with the true Decimal sign so an
+                    # adjacent interval still brackets a nearby root.
+                    vals[idx] = (dec_sign * 1e-15 * sc, sc)
+        elif abs(f) <= 1e-13 * sc:
+            roots.append(u)
+
+    for i in range(len(sample_u) - 1):
+        if i in confirmed_zeros or (i + 1) in confirmed_zeros:
+            continue
+        f0, s0 = vals[i]
+        f1, s1 = vals[i + 1]
+        if not (math.isfinite(f0) and math.isfinite(f1)):
+            continue
+        if f0 * f1 < 0.0:
+            if order == 0 and (
+                (s0 > 0.0 and abs(f0) < 1e-9 * s0) or (s1 > 0.0 and abs(f1) < 1e-9 * s1)
+            ):
+                dec_root = _bisect_xnpv_decimal(
+                    sample_u[i],
+                    sample_u[i + 1],
+                    norm_dec,
+                    lo_dec=u_min_dec if i == 0 else None,
+                    hi_dec=u_max_dec if i + 1 == len(sample_u) - 1 else None,
+                )
+                if dec_root is not None:
+                    roots.append(dec_root)
+            else:
+                roots.append(_bisect_xnpv_deriv(pts, sample_u[i], sample_u[i + 1], f0, order))
+    return sorted(roots)
 
 
 def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     """Compute money-weighted XIRR in pure Python.
 
     Refuses to annualise when span < 365 days (returns simple return with annualised=False)
-    and flags potential multi-root cashflow streams.
+    and flags streams that actually have multiple distinct real roots.
     """
     by_date: dict[date, Decimal] = defaultdict(Decimal)
     for d, amt in cashflows:
@@ -263,10 +516,6 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     has_neg = any(amt < ZERO for _, amt in filtered)
     if not (has_pos and has_neg):
         return XirrResult(rate_pct=None, annualised=False)
-
-    # Check sign changes for multi-root warning
-    signs = [1 if amt > ZERO else -1 for _, amt in filtered]
-    sign_changes = sum(1 for i in range(1, len(signs)) if signs[i] != signs[i - 1])
 
     if span_days < 365:
         invested = sum((-amt for _, amt in filtered if amt < ZERO), ZERO)
@@ -287,60 +536,82 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
             return XirrResult(
                 rate_pct=None,
                 annualised=False,
-                multi_root_warning=sign_changes > 1,
+                multi_root_warning=False,
             )
         return XirrResult(
             rate_pct=simple_pct,
             annualised=False,
-            multi_root_warning=sign_changes > 1,
+            multi_root_warning=False,
         )
 
-    pts = [((d - start_d).days / 365.0, float(amt)) for d, amt in filtered]
+    # Normalise amounts in Decimal first so extreme scales (1e400 / 1e-400) stay finite in float64.
+    max_abs = max(abs(amt) for _, amt in filtered)
+    with localcontext() as ctx:
+        ctx.prec = 120
+        ctx.Emax = 999_999_999
+        ctx.Emin = -999_999_999
+        norm_dec = [((d - start_d).days, amt / max_abs) for d, amt in filtered]
+    pts = [(days / 365.0, float(val)) for days, val in norm_dec if float(val) != 0.0]
+    if len(pts) < 2 or not (any(c > 0.0 for _, c in pts) and any(c < 0.0 for _, c in pts)):
+        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=False)
 
-    # Scan brackets in (-0.999, 100.0) to detect roots reliably
-    grid = [-0.999, -0.95, -0.75, -0.5, -0.25, -0.1, 0.0, 0.08, 0.15, 0.3, 0.6, 1.0, 2.0, 5.0, 10.0, 25.0, 100.0]
-    roots: list[float] = []
-    vals = []
-    for g in grid:
-        try:
-            v = _xnpv(g, pts)
-            vals.append((g, v if math.isfinite(v) else float("nan")))
-        except Exception:
-            vals.append((g, float("nan")))
+    signs = [1 if amt > 0.0 else -1 for _, amt in pts]
+    sign_changes = sum(1 for i in range(1, len(signs)) if signs[i] != signs[i - 1])
 
-    for i in range(len(vals) - 1):
-        a, fa = vals[i]
-        b, fb = vals[i + 1]
-        if fa != fa or fb != fb:
-            continue
-        if fa == 0.0:
-            roots.append(a)
-            continue
-        if fa * fb < 0:
-            lo, hi, flo = a, b, fa
-            for _ in range(80):
-                mid = (lo + hi) / 2.0
-                try:
-                    fmid = _xnpv(mid, pts)
-                except (OverflowError, ZeroDivisionError, ValueError):
-                    break
-                if not math.isfinite(fmid):
-                    break
-                if abs(fmid) < 1e-9 or (hi - lo) < 1e-8:
-                    roots.append(mid)
-                    break
-                if flo * fmid < 0:
-                    hi = mid
-                else:
-                    lo, flo = mid, fmid
+    # Search r in [-99.9999%, +10,000%] using log-factor u = ln(1 + r).
+    u_min = math.log(1e-6)
+    u_max = math.log(101.0)
+    raw_roots: list[float] = []
+
+    if sign_changes == 1:
+        # By Laguerre/Descartes' rule, at most one simple real root exists in (-1, +inf).
+        with localcontext() as ctx:
+            ctx.prec = 60
+            u_min_dec = Decimal("1e-6").ln()
+            u_max_dec = Decimal("101").ln()
+        f_lo, s_lo = _xnpv_deriv_scaled(u_min, pts, 0)
+        f_hi, s_hi = _xnpv_deriv_scaled(u_max, pts, 0)
+        if math.isfinite(f_lo) and s_lo > 0.0 and abs(f_lo) <= 1e-12 * s_lo:
+            confirmed, dec_sign = _confirm_zero_decimal(u_min, norm_dec, exact_u=u_min_dec)
+            if confirmed is not None:
+                raw_roots.append(confirmed)
+            elif dec_sign is not None and dec_sign != 0.0:
+                f_lo = dec_sign * 1e-15 * s_lo
+        if not raw_roots and math.isfinite(f_hi) and s_hi > 0.0 and abs(f_hi) <= 1e-12 * s_hi:
+            confirmed, dec_sign = _confirm_zero_decimal(u_max, norm_dec, exact_u=u_max_dec)
+            if confirmed is not None:
+                raw_roots.append(confirmed)
+            elif dec_sign is not None and dec_sign != 0.0:
+                f_hi = dec_sign * 1e-15 * s_hi
+        if not raw_roots and math.isfinite(f_lo) and math.isfinite(f_hi) and f_lo * f_hi < 0.0:
+            if (s_lo > 0.0 and abs(f_lo) < 1e-9 * s_lo) or (
+                s_hi > 0.0 and abs(f_hi) < 1e-9 * s_hi
+            ):
+                dec_root = _bisect_xnpv_decimal(
+                    u_min, u_max, norm_dec, lo_dec=u_min_dec, hi_dec=u_max_dec
+                )
+                if dec_root is not None:
+                    raw_roots.append(dec_root)
             else:
-                roots.append((lo + hi) / 2.0)
+                raw_roots.append(_bisect_xnpv_deriv(pts, u_min, u_max, f_lo, 0))
+    else:
+        grid = sorted(
+            {u_min, 0.0, u_max}
+            | {u_min + 0.2 * k for k in range(int(((-2.0) - u_min) / 0.2) + 1)}
+            | {-2.0 + 0.01 * k for k in range(350)}
+            | {1.5 + 0.1 * k for k in range(int((u_max - 1.5) / 0.1) + 1)}
+        )
+        max_order = min(sign_changes - 1, 4)
+        raw_roots = _find_xnpv_zeros(pts, grid, 0, max_order, norm_dec, u_min, u_max)
 
-    if vals and vals[-1][1] == 0.0:
-        roots.append(vals[-1][0])
+    r_roots = sorted(math.expm1(u) for u in raw_roots)
+    roots: list[float] = []
+    for r in r_roots:
+        if not roots or abs(r - roots[-1]) > 1e-10 * max(1.0, abs(r)):
+            roots.append(r)
 
     if not roots:
-        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=sign_changes > 1)
+        return XirrResult(rate_pct=None, annualised=True, multi_root_warning=False)
 
     # Prefer the root closest to 12%
     best = min(roots, key=lambda r: abs(r - 0.12))
@@ -348,7 +619,7 @@ def xirr(cashflows: list[tuple[date, Decimal]]) -> XirrResult:
     return XirrResult(
         rate_pct=pct,
         annualised=True,
-        multi_root_warning=(len(roots) > 1 or sign_changes > 1),
+        multi_root_warning=(len(roots) > 1),
     )
 
 
@@ -1351,8 +1622,10 @@ def _sample_dates(start: date, end: date, flow_dates: set[date]) -> list[date]:
 def _annualised_twr_pct(factor: Decimal, span_days: int) -> Decimal | None:
     """Annualise a TWR growth factor; None when the result is not a finite number."""
     try:
-        if span_days <= 0:
+        if span_days <= 0 or factor < ZERO:
             return None
+        if factor == ZERO:
+            return Decimal("-100.0")
         total_factor = float(factor)
         if not math.isfinite(total_factor) or total_factor <= 0:
             return None
@@ -1669,6 +1942,7 @@ def twr_and_series(
             cumulative_factor = Decimal("1")
             prev_val = ZERO
             linked = False  # whether any step had money in the counted instruments at its start
+            invalid_twr = False
             points: list[TwrPoint] = []
             old_price_ids: set[int] = set()
             values = _portfolio_values_on_dates(
@@ -1714,8 +1988,21 @@ def twr_and_series(
                             * (chain_val + outflows.get(d, ZERO))
                             / (start_val + inflows.get(d, ZERO))
                         )
-                        if sub_return > ZERO:
+                        if sub_return < ZERO:
+                            invalid_twr = True
+                        elif sub_return == ZERO:
+                            cumulative_factor = ZERO
+                        else:
                             cumulative_factor *= sub_return
+                    elif (
+                        linked
+                        and cumulative_factor == ZERO
+                        and chain_val > ZERO
+                        and inflows.get(d, ZERO) == ZERO
+                    ):
+                        # A portfolio that hit zero without a withdrawal and then regained value
+                        # with no new money reflects a zero-price gap rather than a real wipeout.
+                        invalid_twr = True
                 prev_val = chain_val
 
                 bench_pct: Decimal | None = None
@@ -1737,7 +2024,7 @@ def twr_and_series(
                     )
                 )
 
-            if not linked:
+            if not linked or invalid_twr:
                 # Nothing counted was held in this period (for example it was all sold before it, or
                 # what is left is left out): not 0 %, and no Nifty figure to compare with.
                 return TwrSeries(
@@ -1769,25 +2056,31 @@ def twr_and_series(
             bench_headline: Decimal | None = None
             if bench_start and bench_start.price > ZERO:
                 b_end = bench_by_date.get(end)
-                if b_end is not None and b_end.as_of >= bench_start.as_of:
+                if b_end is not None and b_end.as_of > bench_start.as_of:
                     bench_span_days = (b_end.as_of - bench_start.as_of).days
+                    bench_aligned = bench_start.as_of <= eff_start + timedelta(days=15)
                     ratio = float(b_end.price / bench_start.price)
-                    if annualised and bench_span_days > 0 and ratio > 0:
-                        if math.isfinite(ratio):
+                    if annualised:
+                        # Annualise only when the benchmark covers the period (with 15-day
+                        # holiday slack) or spans at least a full year of observations.
+                        if (
+                            ratio > 0
+                            and math.isfinite(ratio)
+                            and (
+                                bench_span_days >= 365
+                                or (bench_aligned and bench_span_days >= 350)
+                            )
+                        ):
                             b_ann = (ratio ** (365.0 / bench_span_days)) - 1.0
                             bench_headline = (
                                 Decimal(str(round(b_ann * 100.0, 1)))
                                 if math.isfinite(b_ann)
                                 else None
                             )
-                        else:
-                            bench_headline = None
-                    elif bench_span_days == 0:
-                        bench_headline = ZERO
-                    else:
-                        bench_headline = ((b_end.price / bench_start.price - Decimal("1")) * HUNDRED).quantize(
-                            Decimal("0.1")
-                        )
+                    elif bench_aligned:
+                        bench_headline = (
+                            (b_end.price / bench_start.price - Decimal("1")) * HUNDRED
+                        ).quantize(Decimal("0.1"))
 
             return TwrSeries(
                 twr_pct=headline_twr,

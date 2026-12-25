@@ -12,7 +12,7 @@
     "xirr": {
       "rate_pct": "16.5",
       "annualised": true,
-      "multi_root_warning": true
+      "multi_root_warning": false
     },
     "xirr_excluded_count": 0,
     "twr_excluded_count": 0

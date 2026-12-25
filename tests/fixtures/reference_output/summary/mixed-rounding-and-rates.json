@@ -16,7 +16,7 @@
   "twr_annualised": true,
   "xirr_pct": "16.5",
   "xirr_annualised": true,
-  "xirr_multi_root_warning": true,
+  "xirr_multi_root_warning": false,
   "holdings_count": 6,
   "cost_unknown_count": 0,
   "cost_unknown_value": null,
