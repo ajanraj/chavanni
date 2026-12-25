@@ -22,7 +22,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Inbox:** in Quartz, Glaze and Sodium, the note saying what an import still needs is readable again instead of one letter per line.
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
-- **Holdings:** a warning that a bonus doesn't match the statement now shows only on that share, not on every holding, by [AjanRaj](https://github.com/ajanraj).
+- **Holdings:** a warning that a bonus doesn't match the statement now shows only on that share, not on every holding, by [AjanRaj](https://github.com/ajanraj) (#395).
 
 Other contributors: [AjanRaj](https://github.com/ajanraj) (#388)
 
