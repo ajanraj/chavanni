@@ -571,7 +571,7 @@ def test_import_preview_links_multiple_rows_and_shows_the_same_mismatch_note_as_
             _csv_file(
                 _csv_row("BUY", "2025-05-01", "60", "200", "12000"),
                 f"{BO},CDSL,{PAN},equity,{OTHER_ISIN},TCS,Tata Consultancy Services Ltd,"
-                "BUY,2025-05-01,10,3000,30000,0\n",
+                "BUY,2025-05-01,1,3000,3000,0\n",
             ),
             "buy60.csv",
         )

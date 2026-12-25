@@ -1505,6 +1505,8 @@ def statement_bonus_difference_notes(
     noted_groups: set[tuple[int, str]] = set()
     effect_inst_kind: dict[int, str] = {}
     for aid, account_id in effects:
+        if action_id is not None and aid != action_id:
+            continue
         acc = ledger.accounts.get(account_id)
         if acc is None:
             continue
