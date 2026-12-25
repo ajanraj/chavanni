@@ -6,6 +6,8 @@ import { Badge, Button, Callout, Card, Field, Input } from "../ui";
 
 type FxRatesOverviewResponse = components["schemas"]["FxRatesOverviewResponse"];
 
+const MIN_FX_DATE = [1900, "01", "01"].join("-");
+
 function initialFxDateFromUrl(): string {
   if (typeof window === "undefined") return "";
   const raw = new URLSearchParams(window.location.search).get("fx_date") || "";
@@ -131,7 +133,7 @@ export const ExchangeRatesCard: React.FC<{
               <Input
                 type="date"
                 size="sm"
-                min="1900-01-01"
+                min={MIN_FX_DATE}
                 max={maxDate}
                 aria-label="Check exchange rate date"
                 value={lookupDate}
@@ -201,7 +203,7 @@ export const ExchangeRatesCard: React.FC<{
               <Input
                 type="date"
                 size="sm"
-                min="1900-01-01"
+                min={MIN_FX_DATE}
                 max={maxDate}
                 aria-label="Manual exchange rate date"
                 required
