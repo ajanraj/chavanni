@@ -901,9 +901,15 @@ def get_holding_detail(
                 )
             )
         fmv18_source = ledger.nav_2018_source.get(instrument_id) if fmv18 is not None else None
-        bonus_notes = statement_bonus_difference_notes(
-            ledger, rep, pan=pan or None
-        )
+        # Only this holding's own bonuses: without an action the notes cover every share.
+        bonus_notes = [
+            note
+            for ca in ledger.corporate_actions.get(instrument_id, ())
+            if ca.action_kind == "BONUS"
+            for note in statement_bonus_difference_notes(
+                ledger, rep, action_id=ca.id, pan=pan or None
+            )
+        ]
         reconcile_ca_hint = next(
             (
                 r.corporate_action_hint
