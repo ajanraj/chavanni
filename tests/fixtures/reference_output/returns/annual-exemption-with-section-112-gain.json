@@ -116,6 +116,12 @@
         "twr_pct": "0.0"
       },
       {
+        "as_of": "2022-01-09",
+        "portfolio_value": "100000.00",
+        "invested": "100000.00",
+        "twr_pct": "0.0"
+      },
+      {
         "as_of": "2022-01-10",
         "portfolio_value": "200000.00",
         "invested": "200000.00",
