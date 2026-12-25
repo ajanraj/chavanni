@@ -19,9 +19,15 @@ export function fmtCompactInr(val: number, privacy: boolean): string {
   const abs = Math.abs(val);
   const sign = val < 0 ? "−" : "";
   if (abs >= 1e7) return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
-  if (abs >= 1e5) return `${sign}₹${(abs / 1e5).toFixed(2)} L`;
-  if (abs >= 1e3) return `${sign}₹${(abs / 1e3).toFixed(1)}K`;
-  return `${sign}₹${abs.toFixed(0)}`;
+  if (abs >= 1e5) {
+    const lakhs = (abs / 1e5).toFixed(2);
+    if (Number(lakhs) >= 100) return `${sign}₹${(abs / 1e7).toFixed(2)} Cr`;
+    return `${sign}₹${lakhs} L`;
+  }
+  const whole = Math.round(abs);
+  if (whole >= 1e5) return `${sign}₹1.00 L`;
+  if (whole === 0) return "₹0";
+  return `${sign}₹${whole.toLocaleString("en-IN")}`;
 }
 
 export function truncLabel(s: string, max = 26): string {

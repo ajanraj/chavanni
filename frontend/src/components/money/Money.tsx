@@ -12,7 +12,16 @@ export function formatIndianNumber(
       return `${(abs / 1e7).toFixed(2)} Cr`;
     }
     if (abs >= 1e5) {
-      return `${(abs / 1e5).toFixed(2)} L`;
+      const lakhs = (abs / 1e5).toFixed(2);
+      if (Number(lakhs) >= 100) {
+        return `${(abs / 1e7).toFixed(2)} Cr`;
+      }
+      return `${lakhs} L`;
+    }
+    // Promote to L if rounding below ₹1 L reaches ₹1,00,000.
+    const factor = 10 ** decimals;
+    if (Math.round(abs * factor) / factor >= 1e5) {
+      return "1.00 L";
     }
   }
 
@@ -133,9 +142,14 @@ export const Money: React.FC<MoneyProps> = ({
         minimumFractionDigits: decimals,
         maximumFractionDigits: decimals,
       });
+  const isAbbreviated =
+    compact && isInr && (formatted.endsWith(" L") || formatted.endsWith(" Cr"));
+  const exactTitle = isAbbreviated
+    ? `${signPrefix}${symbol}${formatIndianNumber(num, { decimals, compact: false })}`
+    : undefined;
 
   return (
-    <span className={`${lineClass} ${toneClass} ${className}`}>
+    <span className={`${lineClass} ${toneClass} ${className}`} title={exactTitle}>
       {join(`${arrow}${signPrefix}${symbol}${formatted}`)}
     </span>
   );
