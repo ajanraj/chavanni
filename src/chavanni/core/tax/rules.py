@@ -854,6 +854,7 @@ BEFORE_FY2017_18_NOTE = (
 )
 SGB_REDEMPTION_FROM_2026 = date(2026, 4, 1)
 # How late an original subscription may be recorded (a statement can show the credit some days later).
+SGB_ISSUE_PRE_GRACE = timedelta(days=30)
 SGB_ISSUE_ENTRY_GRACE = timedelta(days=7)
 
 
@@ -1222,9 +1223,14 @@ def classify_disposal(
                             incomplete_reason="sgb_maturity_unknown",
                             incomplete_note=SGB_MATURITY_UNKNOWN_NOTE,
                         )
-                    # Bonds are allotted on the issue date. An entry dated well after it can't be the
-                    # original subscription, whatever it was recorded as.
-                    if sell_date < maturity or acq_date > issue + SGB_ISSUE_ENTRY_GRACE:
+                    # Bonds are allotted on the issue date (subscription opens up to ~3 weeks
+                    # earlier for some RBI tranches, e.g. 2018-19 Series I). Entries outside
+                    # [-30d, +7d] of the tranche issue date cannot be an original subscription.
+                    if (
+                        sell_date < maturity
+                        or acq_date < issue - SGB_ISSUE_PRE_GRACE
+                        or acq_date > issue + SGB_ISSUE_ENTRY_GRACE
+                    ):
                         sgb_extra_rule = "sgb_taxable_post_2026"
                     else:
                         return TaxRuleDecision(

@@ -1872,7 +1872,7 @@ def realized_gains(
         ):
             fmv_total = fmv_unit * m.units
             deemed = max(actual_cost, min(fmv_total, m.sale_amount))
-            if without_noise(deemed) > without_noise(actual_cost):
+            if to_paisa(deemed) > to_paisa(actual_cost):
                 grandfathered = True
             cost_of_acq = deemed
             if grandfathered and fmv_source == "nse_bse_low":

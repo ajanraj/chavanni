@@ -128,7 +128,7 @@ Boundaries: exactly 35% domestic equity is specified under the old test; exactly
 - **Unverified:** redemptions before 1 April 2026 of series notified after the 2015 Scheme. Show as taxable and "not verified"; a loss is not set off or carried forward (if exempt, not a transfer).
 - **Unverified:** indexation of later series before 23 July 2024; use no indexation.
 - **Unverified:** whether inheritance, joint holding, or moving between one's own RBI/demat holdings breaks "held from original issue". Treat any holder change as breaking; own-form moves do not.
-- App: only series `2015-I` is exempt before 1 Apr 2026 (even if bought on exchange or redeemed early). Other FY 2015-16 tranches, later series, and unknown series are taxable "not verified". From 1 Apr 2026 exemption needs an `SGB_ISSUE` lot dated within 7 days of issue, known issue date, and redemption on/after maturity; otherwise taxable. Missing issue or maturity date is incomplete (`sgb_maturity_unknown`), never exempt. Every taxable SGB row carries the listed/unlisted "not verified" note.
+- App: only series `2015-I` is exempt before 1 Apr 2026 (even if bought on exchange or redeemed early). Other FY 2015-16 tranches, later series, and unknown series are taxable "not verified". From 1 Apr 2026 exemption needs an `SGB_ISSUE` lot dated from 30 days before to 7 days after issue, known issue date, and redemption on/after maturity; otherwise taxable. Missing issue or maturity date is incomplete (`sgb_maturity_unknown`), never exempt. Every taxable SGB row carries the listed/unlisted "not verified" note.
 
 <a id="section-111a-stcg"></a>
 ## STCG on listed equity and equity-oriented funds (s.111A / s.196)
