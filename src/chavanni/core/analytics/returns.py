@@ -623,8 +623,7 @@ def _scope_return_reasons(
             instrument_ok(ev.instrument_id) and account_ok(ev) and ev.trade_date <= cutoff
             for ev in group
         )
-        # A valid scheme change has an out leg and at least one in leg. If a half group ever
-        # reaches replay, do not treat it as an internal move.
+        # At a cutoff between debit and credit, the change is not yet complete.
         if not any(ev.event_type == "TRANSFER_OUT" for ev in group) or not any(
             ev.event_type == "TRANSFER_IN" for ev in group
         ):
@@ -1192,6 +1191,11 @@ def _matched_move_market_value(ledger: Ledger, ev: LedgerEvent, *, pan: str | No
     pt = price_on(
         ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
     )
+    if pt is None and ev.detail.get("nps_scheme_change"):
+        # Use the same first available NAV as the chart's value on the credit date.
+        pt = price_after(
+            ledger, ev.instrument_id, ev.trade_date, pan=pan, account_id=ev.account_id
+        )
     units = abs(ev.quantity)
     if pt is not None:
         return units * pt.price
@@ -1376,7 +1380,8 @@ def twr_and_series(
         twr=True,
     )
     known_move_by_event = {}
-    for mv in _matched_moves_for(ledger, end):
+    moves = _matched_moves_for(ledger, end)
+    for mv in moves:
         if (
             mv.cost_known
             and mv.out_event_id in twr_internal
@@ -1384,6 +1389,15 @@ def twr_and_series(
         ):
             known_move_by_event[mv.out_event_id] = mv
             known_move_by_event[mv.in_event_id] = mv
+    # A credit can have several debits. Count each row once, even when the period
+    # ends before the credit or a source's purchase cost is unknown.
+    nps_gap_ids = {
+        ev.id
+        for group in _internal_moves(ledger, end, moves).nps_groups
+        if len({row.trade_date for row in group}) > 1
+        or not any(row.event_type == "TRANSFER_IN" for row in group)
+        for ev in group
+    }
     suppressed_share_credits = _suppressed_share_credit_ids(twr_rep)
     gift_match = family_gift_match(ledger, end) if pan is None else None
     gift_inside = gift_match.inside_units if gift_match is not None else {}
@@ -1426,6 +1440,9 @@ def twr_and_series(
         from chavanni.core.nps import is_nps_internal_move
 
         if is_nps_internal_move(ev.detail):
+            if ev.id in nps_gap_ids:
+                value = _matched_move_market_value(ledger, ev, pan=pan)
+                add_flow(ev.trade_date, value if ev.event_type == "TRANSFER_IN" else -value)
             continue
         if first_event_date is None or ev.trade_date < first_event_date:
             first_event_date = ev.trade_date

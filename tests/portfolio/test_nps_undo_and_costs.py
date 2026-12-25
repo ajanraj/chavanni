@@ -21,13 +21,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chavanni.core import clock
-from chavanni.core.analytics.returns import returns_left_out
+from chavanni.core.analytics.returns import portfolio_cashflows, returns_left_out, twr_and_series
 from chavanni.core.config import Config
 from chavanni.core.db.connect import connect_rw
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.conflicts import incoming_fingerprint, parsed_event_partners
 from chavanni.core.ingest.models import ParsedEvent
-from chavanni.core.ledger.engine import _replay_core, replay_lots
+from chavanni.core.ledger.engine import _replay_core, load_ledger, replay_lots
 from chavanni.core.ledger.models import (
     Account,
     Instrument,
@@ -35,7 +35,12 @@ from chavanni.core.ledger.models import (
     LedgerEvent,
     PanInfo,
 )
-from chavanni.core.ledger.moves import EventPairMatches, build_matched_moves, order_replay_groups
+from chavanni.core.ledger.moves import (
+    EventPairMatches,
+    _split_nps_units,
+    build_matched_moves,
+    order_replay_groups,
+)
 from chavanni.core.ledger.quality import UNMATCHED_DISPOSAL, event_facts_with_replay, event_quality
 from chavanni.core.nps import validate_nps_scheme_change_events
 from chavanni.web.app import create_app
@@ -573,7 +578,7 @@ def test_change_fingerprint_follows_all_other_rows_not_their_order_or_generated_
     assert original != fingerprint(first)
 
 
-def test_scheme_changes_still_require_one_debit_and_one_credit_on_the_same_day() -> None:
+def test_legacy_pair_needs_no_identity_but_new_changes_do() -> None:
     debit = {
         "kind": "nps", "event_type": "TRANSFER_OUT", "quantity": "2",
         "instrument_id": 1, "trade_date": "2025-02-01",
@@ -585,6 +590,129 @@ def test_scheme_changes_still_require_one_debit_and_one_credit_on_the_same_day()
         validate_nps_scheme_change_events([debit, {**debit, "instrument_id": 2}, credit])
     with pytest.raises(ValueError):
         validate_nps_scheme_change_events([debit, {**credit, "trade_date": "2025-02-02"}])
+
+
+def test_grouped_credit_limits_unknown_cost_to_missing_units() -> None:
+    day = date(2025, 2, 1)
+    ledger, _ = _nps_direct_ledger(
+        [(1, date(2025, 1, 1), D("2"), D("20")), (2, date(2025, 1, 2), D("5"), D("80"))],
+        [(1, 3, day, D("3"), D("10"), "a")],
+    )
+    first, credit = ledger.events[-2:]
+    first.detail["change_amount"] = "60"
+    credit.detail["change_amount"] = "100"
+    second = replace(
+        first, id=credit.id + 1, account_id=2, instrument_id=2, quantity=D("5"),
+        detail={**first.detail, "change_amount": "40"},
+    )
+    ledger.events.insert(-1, second)
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.instrument_id == 3]
+    assert sorted((lot.remaining_units, lot.remaining_cost) for lot in lots if lot.cost_known) == [
+        (D("4"), D("20")), (D("4"), D("80")),
+    ]
+    assert [lot.remaining_units for lot in lots if not lot.cost_known] == [D("2")]
+    assert not event_facts_with_replay(ledger, credit, rep).cost_known
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_grouped_chains_keep_lots_distinct_and_sell_oldest_first(order: tuple[int, int]) -> None:
+    ledger, _ = _nps_direct_ledger(
+        [
+            (2, date(2025, 1, 1), D("10"), D("100")),
+            (1, date(2025, 1, 2), D("10"), D("200")),
+            (3, date(2025, 1, 3), D("10"), D("400")),
+        ],
+        [], accounts=7,
+    )
+
+    def move(day: int, sources: list[tuple[int, int]], dest: int) -> None:
+        total = sum(qty for _, qty in sources)
+        for iid, qty in [*sources, (dest, total)]:
+            ledger.events.append(replace(
+                ledger.events[0], id=len(ledger.events) + 1, account_id=iid, instrument_id=iid,
+                event_type="TRANSFER_IN" if iid == dest else "TRANSFER_OUT",
+                trade_date=date(2025, 2, day), quantity=D(qty), price=D(0), amount=D(0),
+                detail={"change_id": str(day), "nps_scheme_change": True, "change_amount": str(qty)},
+            ))
+
+    move(1, [(i, 5) for i in order], 4)
+    move(2, [(4, 10), (3, 5)], 5)
+    move(3, [(5, 15)], 6)
+    move(4, [(6, 5)], 7)
+    lots = [lot for lot in replay_lots(ledger).open_lots if lot.instrument_id in (6, 7)]
+    assert sorted((lot.instrument_id, lot.acq_date.day, lot.remaining_cost) for lot in lots) == [
+        (6, 2, D("100")), (6, 3, D("200")), (7, 1, D("50")),
+    ]
+
+
+def test_tiny_credit_keeps_each_purchase_date_and_cost() -> None:
+    ledger, _ = _nps_direct_ledger(
+        [(1, date(2025, 1, i), D("1"), D(i)) for i in (1, 2)],
+        [(1, 2, date(2025, 2, 1), D("2"), D("0.00000001"), "small")],
+    )
+    lots = replay_lots(ledger).open_lots
+    assert sorted((lot.acq_date.day, lot.remaining_cost) for lot in lots) == [(1, D(1)), (2, D(2))]
+    assert sum(lot.remaining_units for lot in lots) == D("0.00000001")
+
+
+def test_full_move_leaves_no_units_when_the_smallest_share_leaves_last() -> None:
+    small, large = _split_nps_units(D("13"), [D("0.0001"), D("133000")])
+    assert 0 < small < D("0.00000001")
+    assert D("13") - large - small == 0
+
+
+def test_grouped_csv_carries_purchases_and_links_returns_across_gap(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    client = _client(cfg)
+    first = _contribute(client, day="2025-01-01", qty="2", price="10")["instrument_id"]
+    _contribute(client, day="2025-01-02", qty="6", price="10")
+    second = _contribute(
+        client, day="2025-01-03", qty="6", price="20", scheme_code="SM001004",
+        asset_class="C", name="SBI NPS Scheme C Tier I",
+    )["instrument_id"]
+    text = NPS_CSV_HEADER.rstrip("\n") + ",change_id,change_amount\n"
+    for code, asset, kind, day, units, rupees in [
+        ("SM001005", "G", "TRANSFER_IN", "2025-02-05", "16", "160"),
+        ("SM001003", "E", "TRANSFER_OUT", "2025-02-01", "6", "60"),
+        ("SM001004", "C", "TRANSFER_OUT", "2025-02-02", "5", "100"),
+    ]:
+        row = _csv_row(
+            scheme_code=code, name=f"SBI NPS Scheme {asset} Tier I", manager="SBI Pension Funds",
+            asset_class=asset, event_type=kind, day=day, qty=units, price="0", amount="0",
+        )
+        text += row.rstrip("\n") + f",move,{rupees}\n"
+    # Resolve the PAN from the existing PRAN during preview, not during parsing.
+    _csv_import(client, text.replace(PAN, ""), "change.csv")
+    dest = next(i for i in _holdings(client) if i not in (first, second))
+    for iid, nav in [(first, "10"), (second, "20"), (dest, "10")]:
+        _set_nav(client, iid, nav, "2025-01-31" if iid != dest else "2025-02-05")
+    conn = connect_rw(cfg.db_path)
+    try:
+        ledger = load_ledger(conn)
+    finally:
+        conn.close()
+    rep = replay_lots(ledger)
+    lots = [lot for lot in rep.open_lots if lot.instrument_id == dest]
+    assert len({lot.lot_id for lot in lots}) == 3
+    assert sorted((lot.acq_date, lot.remaining_units, lot.remaining_cost) for lot in lots) == [
+        (date(2025, 1, 1), D("2"), D("20")),
+        (date(2025, 1, 2), D("4"), D("40")),
+        (date(2025, 1, 3), D("10"), D("100")),
+    ]
+    assert sum(lot.remaining_cost for lot in rep.open_lots) == D("200")
+    start = date(2025, 1, 31)
+    for end in (date(2025, 2, 3), date(2025, 2, 6)):
+        series = twr_and_series(ledger, start, end)
+        values = {p.as_of: p.portfolio_value for p in series.points}
+        assert values[date(2025, 2, 1)] == D("140")
+        assert values[date(2025, 2, 2)] == D("40")
+        assert values[end] == (D("40") if end.day == 3 else D("200"))
+        assert all(p.twr_pct == 0 for p in series.points)
+    assert not any(d.month == 2 for d, _ in portfolio_cashflows(ledger))
+    exported = csv.DictReader(io.StringIO(client.get("/api/export/ledger.csv").text))
+    assert sorted(r["change_amount"] for r in exported if r["change_id"]) == ["100.00", "160.00", "60.00"]
+    _archive_roundtrip(client, tmp_path, "restored")
 
 
 def test_random_full_and_partial_changes_never_lose_known_cost() -> None:
