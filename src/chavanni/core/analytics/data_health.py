@@ -67,6 +67,7 @@ from chavanni.core.ledger.quality import (
     DISCLOSURE_STALE,
     DISPOSAL_VALUE_UNKNOWN,
     FD_SNAPSHOT_ONLY,
+    LISTING_NOT_KNOWN,
     NO_DISCLOSURE,
     PARTIAL_DISCLOSURE,
     PURCHASE_DATE_UNKNOWN,
@@ -2194,6 +2195,49 @@ def build_data_health(
                     link_path=_link("/inbox", pan_id=pan_id, tab="history"),
                     link_label="Undo import in Inbox",
                 )
+            )
+
+        # Shares/ETFs with no Indian ISIN and no user answer to "Is this listed in India?" (#327).
+        from chavanni.core.ledger.listing import indian_ticker_matches
+        from chavanni.core.tax.fund_class import (
+            LISTING_STATUS_UNKNOWN,
+            instrument_listing_status,
+        )
+
+        scope_inst_ids: set[int] = set(holding_ids)
+        for ev in ledger.events:
+            acc = ledger.accounts.get(ev.account_id)
+            if acc is None or (pan and acc.owner_pan != pan):
+                continue
+            scope_inst_ids.add(ev.instrument_id)
+        for inst_id in sorted(scope_inst_ids):
+            inst = ledger.instruments.get(inst_id)
+            if inst is None or not inst.matches_bucket(bucket):
+                continue
+            if instrument_listing_status(inst) != LISTING_STATUS_UNKNOWN:
+                continue
+            hints = indian_ticker_matches(conn, inst.ticker, kind=inst.effective_kind)
+            if hints:
+                first = hints[0]
+                detail_text = (
+                    f"Ticker {inst.ticker} matches {first['name']} ({first['isin']}) on "
+                    f"{first['exchange']} — hint only, because tickers can exist in both countries."
+                )
+            else:
+                detail_text = (
+                    "No Indian ISIN on record. Answer whether this share or ETF is listed in India "
+                    "so Chavanni knows whether Indian tax rates and price feeds apply."
+                )
+            person_key = holding_person_by_inst.get(
+                inst_id, _instrument_people_key(ledger, inst_id, pan, pan_id)
+            )
+            add_reason(
+                make_reason(LISTING_NOT_KNOWN, count=1, value=None, detail=detail_text),
+                subject=inst.name,
+                instrument_id=inst_id,
+                person_key=person_key,
+                category="holding" if inst_id in holding_ids else "tax",
+                source="fact",
             )
 
         items.extend(

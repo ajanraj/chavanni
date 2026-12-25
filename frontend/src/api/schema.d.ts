@@ -677,6 +677,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/listing/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Instruments Listing Batch
+         * @description Save 'Is this listed in India?' answers for multiple shares or ETFs at once (#327).
+         */
+        put: operations["put_instruments_listing_batch_api_instruments_listing_batch_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/instruments/{instrument_id}/listing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Instrument Listing
+         * @description Save or clear the 'Is this listed in India?' answer for one share or ETF (#327).
+         */
+        put: operations["put_instrument_listing_api_instruments__instrument_id__listing_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reconcile": {
         parameters: {
             query?: never;
@@ -3183,6 +3223,8 @@ export interface components {
             pan_confirmations?: string | null;
             /** Account Overrides */
             account_overrides?: string | null;
+            /** Instrument Answers */
+            instrument_answers?: string | null;
             /** Mapping */
             mapping?: string | null;
             /** Recipe Id */
@@ -3764,6 +3806,19 @@ export interface components {
             account_overrides?: {
                 [key: string]: number;
             };
+            /**
+             * Instrument Answers
+             * @description Per instrument_key answer: 'use_existing:<id>' or 'different_share'.
+             */
+            instrument_answers?: {
+                [key: string]: string;
+            };
+            /**
+             * Confirm Foreign Isin Rupees
+             * @description True confirms that amounts for non-Indian ISIN holdings should be read as rupees.
+             * @default false
+             */
+            confirm_foreign_isin_rupees: boolean;
             /**
              * Confirm Lost Edits
              * @description True confirms that hand edits/deletions listed by a re-read preview may be lost.
@@ -5743,6 +5798,17 @@ export interface components {
              */
             fmv_2018_split?: string | null;
             /**
+             * Listing Status
+             * @description listed_in_india | not_listed_in_india | listing_unknown | not_applicable
+             * @default not_applicable
+             */
+            listing_status: string;
+            /**
+             * Indian Listed
+             * @description User's saved answer to 'Is this listed in India?' (null if unanswered).
+             */
+            indian_listed?: boolean | null;
+            /**
              * Reconcile Corporate Action Hint
              * @description Read-only clean-ratio hint when a statement unit mismatch matches a split, bonus, or consolidation ratio.
              */
@@ -6065,6 +6131,22 @@ export interface components {
              * @description Stored depository rows that this file's broker trades settle when it is committed.
              */
             settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
+            /**
+             * Instrument Questions
+             * @description ISIN-less ticker matches against Indian shares (or reverse matches) needing confirmation.
+             */
+            instrument_questions?: components["schemas"]["InstrumentMatchQuestionDto"][];
+            /**
+             * Foreign Isin Rupee Confirmation Needed
+             * @description True when non-Indian ISIN rows require explicit confirmation that amounts will be read as rupees.
+             * @default false
+             */
+            foreign_isin_rupee_confirmation_needed: boolean;
+            /**
+             * Foreign Isin Instruments
+             * @description Non-Indian ISIN holdings in this preview whose amounts will be read as rupees.
+             */
+            foreign_isin_instruments?: string[];
             /** Warnings */
             warnings: string[];
             /**
@@ -6415,6 +6497,68 @@ export interface components {
              */
             unknown_interest: string;
         };
+        /** InstrumentListingBatchItem */
+        InstrumentListingBatchItem: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Indian Listed */
+            indian_listed?: boolean | null;
+        };
+        /** InstrumentListingBatchRequest */
+        InstrumentListingBatchRequest: {
+            /** Answers */
+            answers: components["schemas"]["InstrumentListingBatchItem"][];
+        };
+        /** InstrumentListingRequest */
+        InstrumentListingRequest: {
+            /**
+             * Indian Listed
+             * @description True if listed on an Indian exchange, False if not, null to clear the answer.
+             */
+            indian_listed?: boolean | null;
+        };
+        /** InstrumentListingResponse */
+        InstrumentListingResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** Name */
+            name: string;
+            /** Isin */
+            isin?: string | null;
+            /** Ticker */
+            ticker?: string | null;
+            /** Indian Listed */
+            indian_listed?: boolean | null;
+            /** Listing Status */
+            listing_status: string;
+        };
+        /** InstrumentMatchQuestionDto */
+        InstrumentMatchQuestionDto: {
+            /** Instrument Key */
+            instrument_key: string;
+            /** Ticker */
+            ticker: string;
+            /** Incoming Name */
+            incoming_name: string;
+            /** Incoming Isin */
+            incoming_isin?: string | null;
+            /** Kind */
+            kind: string;
+            /** Question Kind */
+            question_kind: string;
+            /** Prompt */
+            prompt: string;
+            /** Candidate Instrument Id */
+            candidate_instrument_id: number;
+            /** Candidate Name */
+            candidate_name: string;
+            /** Candidate Isin */
+            candidate_isin?: string | null;
+            /** Candidate Exchange */
+            candidate_exchange?: string | null;
+            /** Row Count */
+            row_count: number;
+        };
         /** InstrumentSearchDto */
         InstrumentSearchDto: {
             /** Id */
@@ -6705,6 +6849,22 @@ export interface components {
             fd_maturity_date?: string | null;
             /** Fd Instrument Id */
             fd_instrument_id?: number | null;
+            /**
+             * Existing Instrument Id
+             * @description Existing instrument ID explicitly chosen by the user (e.g. from search or ticker confirmation).
+             */
+            existing_instrument_id?: number | null;
+            /**
+             * Confirm Different Instrument
+             * @description Set true when the user confirms an ISIN-less ticker is NOT the matching Indian NSE/BSE share.
+             * @default false
+             */
+            confirm_different_instrument: boolean;
+            /**
+             * Indian Listed
+             * @description Optional answer to 'Is this listed in India?' when saving a new share or ETF.
+             */
+            indian_listed?: boolean | null;
             /**
              * Quantity
              * @default 1
@@ -9273,6 +9433,15 @@ export interface components {
             depository_groups?: components["schemas"]["DepositoryGroupDto"][];
             /** Settled Depository */
             settled_depository?: components["schemas"]["SettledDepositoryRowDto"][];
+            /** Instrument Questions */
+            instrument_questions?: components["schemas"]["InstrumentMatchQuestionDto"][];
+            /**
+             * Foreign Isin Rupee Confirmation Needed
+             * @default false
+             */
+            foreign_isin_rupee_confirmation_needed: boolean;
+            /** Foreign Isin Instruments */
+            foreign_isin_instruments?: string[];
             /** Auto Apply Reasons */
             auto_apply_reasons?: string[];
             /** Warnings */
@@ -11787,6 +11956,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Fmv2018Response"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_instruments_listing_batch_api_instruments_listing_batch_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstrumentListingBatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentListingResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_instrument_listing_api_instruments__instrument_id__listing_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstrumentListingRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstrumentListingResponse"];
                 };
             };
             /** @description Validation Error */

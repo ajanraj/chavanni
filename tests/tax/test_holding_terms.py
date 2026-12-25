@@ -235,7 +235,10 @@ def test_an_etf_stored_as_equity_gets_the_listed_unit_period(tmp_path: Path) -> 
     conn, acc = _db(tmp_path)
     with write_tx(conn):
         inst = int(
-            conn.execute("INSERT INTO instruments (kind, name) VALUES ('equity', 'Test Gold ETF')").lastrowid
+            conn.execute(
+                "INSERT INTO instruments (kind, name, metadata) "
+                "VALUES ('equity', 'Test Gold ETF', '{\"indian_listed\": true}')"
+            ).lastrowid
         )
         conn.execute(
             "INSERT INTO scheme_classification (instrument_id, effective_from, basis, source)"

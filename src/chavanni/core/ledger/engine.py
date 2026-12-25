@@ -161,12 +161,15 @@ from chavanni.core.tax.bonus_stripping import (
     updated_bonus_cost_adjustment_note,
 )
 from chavanni.core.tax.fund_class import (
+    INDIAN_EQUITY_PRICE_SOURCES,
+    LISTING_STATUS_NOT_INDIAN,
     SOURCE_GUESS,
     SOURCE_KIND,
     SOURCE_USER,
     FundClass,
     automatic_class,
-    requires_manual_tax,
+    instrument_listing_status,
+    instrument_requires_manual_tax,
 )
 
 # See docs/tax-rules.md#epf-taxable-interest
@@ -585,7 +588,8 @@ def load_ledger(
             r = conn.execute("SELECT * FROM instruments WHERE id = ?", (sid,)).fetchone()
         if r is None:
             continue
-        instruments[sid] = Instrument(
+        raw_meta = _json_obj(r["metadata"])
+        raw_inst = Instrument(
             id=int(r["id"]),
             kind=r["kind"],
             isin=r["isin"],
@@ -602,8 +606,11 @@ def load_ledger(
             market_cap=r["market_cap"],
             ter=_dec(r["ter"]) if r["ter"] is not None else None,
             currency=r["currency"],
-            metadata=_json_obj(r["metadata"]),
+            metadata=raw_meta,
         )
+        if instrument_listing_status(raw_inst) == LISTING_STATUS_NOT_INDIAN:
+            raw_inst = replace(raw_inst, sector=None, market_cap=None)
+        instruments[sid] = raw_inst
 
     raw_events = conn.execute(
         f"""
@@ -987,10 +994,18 @@ def load_ledger(
             )
     prices_by_inst: dict[int, list[PricePoint]] = defaultdict(list)
     for canon, by_date in raw_price_series.items():
+        inst = instruments.get(canon)
+        hide_indian_prices = (
+            inst is not None and instrument_listing_status(inst) == LISTING_STATUS_NOT_INDIAN
+        )
         for day in sorted(by_date):
             by_stored = by_date[day]
             chosen_stored = canon if canon in by_stored else max(by_stored)
-            prices_by_inst[canon].extend(by_stored[chosen_stored])
+            pts = by_stored[chosen_stored]
+            if hide_indian_prices:
+                pts = [p for p in pts if p.source not in INDIAN_EQUITY_PRICE_SOURCES]
+            if pts:
+                prices_by_inst[canon].extend(pts)
 
     # SGB exchange prices are published dirty (accrued coupon included). Clean them in one place
     # when loaded for use, using the ISIN tranche table or later-entered user details, so stored
@@ -3155,6 +3170,7 @@ def match_same_day_trades(
     *,
     instrument_kind: str,
     accounts: Mapping[int, Account],
+    manual_tax: bool = False,
 ) -> SameDayMatchResult:
     """Match a day's BUY and SELL fills in the same account and instrument (issue #16).
 
@@ -3180,7 +3196,7 @@ def match_same_day_trades(
     ``_split_fill_value``). Every matched event gets a remainder entry, with zero units when fully
     matched, so the replay skips it for FIFO.
     """
-    if instrument_kind not in ("equity", "etf"):
+    if instrument_kind not in ("equity", "etf") or manual_tax:
         return SameDayMatchResult()
 
     by_day: dict[tuple[int, int, date], list[LedgerEvent]] = defaultdict(list)
@@ -6077,12 +6093,14 @@ def _replay_core(
 
         # Same-day matching owns the speculative/intraday rule (issue #16). It is per account
         # and per pool, so #14 pan pooling does not net trades across accounts or brokers.
+        inst_manual_tax = instrument_requires_manual_tax(inst)
         remainders: dict[int, FillRemainder] = {}
         for _pkey, _p_acc, _pooled, events_pool in group_events_by_pool:
             intraday = match_same_day_trades(
                 events_pool,
                 instrument_kind=instrument_kind,
                 accounts=ledger.accounts,
+                manual_tax=inst_manual_tax,
             )
             speculative_matches.extend(intraday.matches)
             remainders.update(intraday.remainders)
@@ -8120,10 +8138,12 @@ def _prepare_simple_group(
         {ev.account_id for ev in live_events}, key=lambda aid: _account_order_key(ledger, aid)
     )
     instrument_id = next(iter(instruments))
+    inst = ledger.instruments[instrument_id]
     remainders = match_same_day_trades(
         live_events,
-        instrument_kind=ledger.instruments[instrument_id].effective_kind,
+        instrument_kind=inst.effective_kind,
         accounts=ledger.accounts,
+        manual_tax=instrument_requires_manual_tax(inst),
     ).remainders
     bonus_actions.sort(key=lambda ca: (ca.ex_date, ca.id))
     return live_events, account_ids, remainders, bonus_actions
@@ -9347,6 +9367,8 @@ def automatic_fund_class(ledger: Ledger, instrument_id: int) -> FundClass:
             sub_category=inst.sub_category,
             ticker=inst.ticker,
             isin=inst.isin,
+            metadata=inst.metadata,
+            amfi_code=inst.amfi_code,
         )
         ledger.memo[key] = found
     return found
@@ -9399,8 +9421,8 @@ def open_lot_tax_context(
         from chavanni.core.nps import NPS_TAX_NOTE
 
         return None, NPS_TAX_NOTE, cls
-    if requires_manual_tax(inst.kind, inst.isin):
-        # The app has no tax rule for custom assets or bonds; no term or rate is shown for them.
+    if instrument_requires_manual_tax(inst):
+        # The app has no tax rule for custom assets, bonds or shares with unknown/non-Indian listing.
         return None, None, cls
     mv = lot.remaining_units * price if price is not None else None
     cost = lot.cost_with_fees if lot.cost_known else None

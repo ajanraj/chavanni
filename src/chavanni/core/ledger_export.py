@@ -779,6 +779,11 @@ def _convert_table(
 
             kind = kind_for_isin(kind, row["isin"])
             metadata = _need_json(file, index, "metadata", row["metadata"], kind=dict)
+            meta_parsed = json.loads(metadata or "{}")
+            if "indian_listed" in meta_parsed and not isinstance(meta_parsed["indian_listed"], bool):
+                raise IngestionError(
+                    f"{file} line {index}: metadata.indian_listed must be true or false."
+                )
             if kind == "nps":
                 from chavanni.core.nps import normalize_scheme_name, parse_nps_metadata
 

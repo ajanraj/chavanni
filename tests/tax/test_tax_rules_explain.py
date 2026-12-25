@@ -272,6 +272,10 @@ def test_every_rule_has_a_doc_anchor_and_the_docs_evidence_level() -> None:
             "unverified",
             "work this out by hand",
         ),
+        "listing_not_known_by_hand": (
+            "unverified",
+            "work this out by hand",
+        ),
     }
     assert set(expected) == set(TAX_RULES), (
         sorted(set(TAX_RULES) - set(expected)),
