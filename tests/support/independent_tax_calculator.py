@@ -324,7 +324,9 @@ class Calculator:
                         and issue_on is not None
                         and maturity_on is not None
                         and sell_date >= maturity_on
-                        and (acq_date or lot.acq_date) <= issue_on + timedelta(days=7)
+                        and issue_on - timedelta(days=30)
+                        <= (acq_date or lot.acq_date)
+                        <= issue_on + timedelta(days=7)
                     ):
                         return self._decision(
                             "EXEMPT", "EXEMPT", Decimal("0"), acq_date or lot.acq_date, "Verified"
@@ -461,9 +463,9 @@ class Calculator:
                 slice_stt = stt_rem
             else:
                 frac = take / remaining_units
-                slice_gross = sale_rem * frac
-                slice_fee = fee_rem * frac
-                slice_stt = stt_rem * frac
+                slice_gross = min(sale_rem, max(ZERO, money(sale_rem * frac)))
+                slice_fee = min(fee_rem, max(ZERO, money(fee_rem * frac)))
+                slice_stt = min(stt_rem, max(ZERO, money(stt_rem * frac)))
                 sale_rem -= slice_gross
                 fee_rem -= slice_fee
                 stt_rem -= slice_stt
@@ -476,8 +478,8 @@ class Calculator:
                 self._remove_lot(account, instrument, lot)
             else:
                 frac = take / lot.units
-                slice_cost = lot.cost * frac
-                slice_adj = lot.bonus_adjustment * frac
+                slice_cost = min(lot.cost, max(ZERO, money(lot.cost * frac)))
+                slice_adj = min(lot.bonus_adjustment, max(ZERO, money(lot.bonus_adjustment * frac)))
                 lot.cost -= slice_cost
                 lot.units -= take
                 lot.bonus_adjustment -= slice_adj
