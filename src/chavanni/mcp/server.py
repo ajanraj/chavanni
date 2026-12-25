@@ -1890,6 +1890,19 @@ def create_ext_read_service(
                     "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
                     "voluntary_amount": _exact_detail_amount(raw_detail, "voluntary_amount"),
                     "taxable_corpus": _exact_detail_amount(raw_detail, EPF_TAXABLE_CORPUS_KEY),
+                    "foreign_tax_withheld": _exact_detail_amount(
+                        raw_detail, "foreign_tax_withheld"
+                    ),
+                    "dividend_tax_date": (
+                        str(raw_detail.get("dividend_tax_date"))
+                        if raw_detail.get("dividend_tax_date")
+                        else None
+                    ),
+                    "dividend_tax_country": (
+                        str(raw_detail.get("dividend_tax_country"))
+                        if raw_detail.get("dividend_tax_country")
+                        else None
+                    ),
                     "nps_charge": bool(raw_detail.get("nps_charge")),
                     "nps_scheme_change": nps_sc,
                     "nps_change_id": (
@@ -2610,6 +2623,17 @@ def create_ext_read_service(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
+                    "currency": e.currency,
+                    "native_amount": (
+                        None if e.native_amount is None else f"{to_paisa(e.native_amount):.2f}"
+                    ),
+                    "foreign_tax_withheld": (
+                        None
+                        if e.foreign_tax_withheld is None
+                        else f"{to_paisa(e.foreign_tax_withheld):.2f}"
+                    ),
+                    "dividend_tax_date": e.dividend_tax_date,
+                    "dividend_tax_country": e.dividend_tax_country,
                     "amount": None if e.amount is None else f"{to_paisa(e.amount):.2f}",
                     "taxable_amount": (
                         None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"
