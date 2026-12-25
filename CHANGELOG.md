@@ -5,7 +5,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 ## [Unreleased]
 
 ### Added
-- **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [himanshugarg574](https://github.com/himanshugarg574) (#349).
+- **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed
 - **Settings:** now opens on a new **General** tab holding Theme and restoring dismissed margin notes.
