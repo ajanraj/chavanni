@@ -354,6 +354,30 @@ _RULES: tuple[TaxRule, ...] = (
         ("Foreign tax is shown but no Foreign Tax Credit is worked out.",),
     ),
     TaxRule(
+        "schedule_fa_rates", None, None, None, None, "SBI TT buying rate on each figure's own day",
+        "verified", "schedule-fa-and-foreign-tax-worksheets",
+        "In Schedule FA, the first value uses the SBI TT buying rate of the purchase date, the highest value that of the day it was highest, and the closing value that of 31 December.",
+        ("When SBI published no rate on that day, the last rate in the seven days before it is used.",),
+    ),
+    TaxRule(
+        "schedule_fa_income_rate", None, None, None, None, "SBI TT buying rate on 31 December",
+        "unverified", "schedule-fa-and-foreign-tax-worksheets",
+        "Dividends and sale proceeds in Schedule FA use the rate of 31 December, which the department's notes don't say outright.",
+        ("Other guides use the rate of each payment's own day, so that rupee figure is given too.",),
+    ),
+    TaxRule(
+        "schedule_fa_highest_value", None, None, None, None, "highest in dollars, then converted",
+        "unverified", "schedule-fa-and-foreign-tax-worksheets",
+        "The highest value in Schedule FA is found in dollars from daily closing prices and then converted.",
+        ("The highest rupee value can fall on another day.",),
+    ),
+    TaxRule(
+        "foreign_tax_accountant", None, "Rule 76(16)", date(2026, 4, 1), None, "foreign tax of ₹1,00,000 or more",
+        "verified", "schedule-fa-and-foreign-tax-worksheets",
+        "An accountant must verify Form 44 when the foreign tax paid for a tax year is ₹1,00,000 or more.",
+        (),
+    ),
+    TaxRule(
         "gift_or_inheritance", "47(iii), 49(1)", "70(1)(b), 73 Table Sl. 1", date(2017, 4, 1), None,
         "previous owner's cost and holding period",
         "verified", "corporate-actions-and-transfers",
@@ -694,7 +718,7 @@ def _bracket_pair(newer: str, older: str) -> str:
 
 def rule_section_label(rule: TaxRule, fy: str | None = None) -> str | None:
     """Section label for a rule, showing the 2025 Act number with the 1961 Act's in brackets."""
-    use_2025 = fy is not None and _fy_start_year(fy) >= 2026
+    use_2025 = fy is not None and uses_2025_act(fy)
     if use_2025 and rule.section_2025:
         newer = _with_section_prefix(rule.section_2025)
         older = _with_section_prefix(rule.section_1961)
@@ -733,7 +757,7 @@ def section_label(section: str | None, fy: str | None) -> str | None:
     if pair is None:
         return section
     older, newer = pair
-    use_2025 = fy is not None and _fy_start_year(fy) >= 2026
+    use_2025 = fy is not None and uses_2025_act(fy)
     if use_2025 and newer:
         new_lbl = _with_section_prefix(newer)
         old_lbl = _with_section_prefix(older)
@@ -840,6 +864,11 @@ def _fy_start_year(fy: str) -> int:
     if int(match.group(2)) != (start + 1) % 100:
         raise ValueError(f"Invalid Indian FY '{fy}'; end year does not follow start year.")
     return start
+
+
+def uses_2025_act(fy: str) -> bool:
+    """Whether the Income-tax Act, 2025 and its rules and forms apply to this tax year."""
+    return _fy_start_year(fy) >= 2026
 
 
 @dataclass(frozen=True, slots=True)

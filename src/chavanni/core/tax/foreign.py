@@ -385,12 +385,20 @@ def other_method_totals(
 
 
 def foreign_tax_status(
-    ledger: Ledger, fy: str, pan: str, replay: ReplayResult
+    ledger: Ledger,
+    fy: str,
+    pan: str,
+    replay: ReplayResult,
+    *,
+    period: tuple[date, date] | None = None,
 ) -> ForeignTaxStatus | None:
-    """The residency answer for a person who sold, held or was paid by a foreign asset in the year."""
+    """The residency answer for a person who sold, held or was paid by a foreign asset in the year.
+
+    `period` looks for that in other dates, for a schedule that isn't by tax year.
+    """
     if not ledger.has_foreign_currency:
         return None
-    start, end = fy_bounds(fy)
+    start, end = period or fy_bounds(fy)
 
     def foreign(instrument_id: int) -> bool:
         return is_foreign_currency(ledger.instruments.get(instrument_id))
@@ -433,6 +441,20 @@ class ForeignDividend:
     foreign_tax: Decimal | None
     foreign_tax_rate: FxRateLookup | None
     foreign_tax_missing_for: date | None
+
+
+def payment_correction_request(ev: LedgerEvent) -> str | None:
+    """What to correct when a foreign payment's amount can't be used. An amount left blank in a
+    file is stored as zero, so zero is never taken as a known nil."""
+    amount = to_paisa(ev.raw_amount)
+    if amount > ZERO:
+        return None
+    if amount < ZERO:
+        return (
+            "This payment is negative. Edit the payment it corrects to the right amount, then "
+            "delete this row."
+        )
+    return "No amount is recorded. Edit this payment to enter it, or delete it if nothing was paid."
 
 
 def detail_decimal(value: object) -> Decimal | None:
