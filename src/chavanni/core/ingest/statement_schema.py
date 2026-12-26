@@ -135,6 +135,15 @@ EVENT_FIELD_SPECS: tuple[FieldSpec, ...] = (
     FieldSpec("foreign_tax_withheld", "decimal_string", "Foreign tax withheld on a DIVIDEND in the row's currency (<= amount). DIVIDEND only."),
     FieldSpec("dividend_tax_date", "date", "Date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD). DIVIDEND only."),
     FieldSpec("dividend_tax_country", "string", "Country that withheld tax on a DIVIDEND (e.g. 'US'). DIVIDEND only.", max_length=64),
+    FieldSpec("rsu_vest_key", "string", "Stable source key identifying an RSU_VEST lot (e.g. grant:vest_date). RSU_VEST only.", max_length=120),
+    FieldSpec("linked_vest_key", "string", "Stable rsu_vest_key targeted by a sell-to-cover SELL. SELL only.", max_length=120),
+    FieldSpec("vested_shares", "decimal_string", "Gross shares vested before tax withholding (quantity = vested_shares - withheld_shares). RSU_VEST only."),
+    FieldSpec("withheld_shares", "decimal_string", "Shares withheld for tax and never issued (not a sale). RSU_VEST only."),
+    FieldSpec("salary_tax_withheld", "decimal_string", "Salary tax withheld on an RSU vest in the row's currency (never foreign dividend tax credit). RSU_VEST only."),
+    FieldSpec("employer_tax_inr_per_share", "decimal_string", "Rupee market value per share taxed by the employer on vest (used for tax only). RSU_VEST only."),
+    FieldSpec("grant_number", "string", "Employer grant identifier for RSU_VEST or linked SELL.", max_length=80),
+    FieldSpec("vest_date", "date", "Vest date (YYYY-MM-DD) for RSU_VEST or linked SELL.", ),
+    FieldSpec("vest_period", "string", "Vest tranche/period identifier for RSU_VEST.", max_length=40),
     FieldSpec("employee_amount", "decimal_string", "Employee contribution share for EPF or NPS as a decimal string."),
     FieldSpec("employer_amount", "decimal_string", "Employer contribution share for EPF or NPS as a decimal string."),
     FieldSpec("voluntary_amount", "decimal_string", "Voluntary contribution share for NPS as a decimal string."),
@@ -926,6 +935,12 @@ def build_parsed_statement(
                 fd_summary_dates.add(key)
                 detail["fd_summary_terms"] = summary_terms(row, as_of=t_date)
             from chavanni.core.ledger.mutations import validate_foreign_dividend_fields
+            from chavanni.core.rsu import (
+                RSU_ALL_DETAIL_KEYS,
+                rsu_linked_vest_key,
+                rsu_vest_key,
+                validate_rsu_detail,
+            )
 
             detail.update(
                 validate_foreign_dividend_fields(
@@ -936,8 +951,27 @@ def build_parsed_statement(
                     dividend_tax_country=row.get("dividend_tax_country"),
                 )
             )
+            rsu_inputs = {k: row.get(k) for k in RSU_ALL_DETAIL_KEYS if row.get(k) not in (None, "")}
+            if rsu_inputs:
+                detail.update(
+                    validate_rsu_detail(
+                        event_type=ev_type,
+                        quantity=qty,
+                        detail=rsu_inputs,
+                        price=price,
+                        amount=amount,
+                    )
+                )
         except ValueError as exc:
             raise _ev_err(idx, None, str(exc)) from exc
+
+        rsu_ext_ref = ""
+        vkey = rsu_vest_key(detail)
+        lkey = rsu_linked_vest_key(detail)
+        if vkey:
+            rsu_ext_ref = f"rsu_vest:{vkey}"
+        elif lkey:
+            rsu_ext_ref = f"rsu_cover:{lkey}"
 
         dkey = compute_dedup_key(
             event_type=ev_type,
@@ -945,6 +979,7 @@ def build_parsed_statement(
             trade_date=t_date,
             quantity=qty,
             amount=amount,
+            external_ref=rsu_ext_ref,
             currency=row_currency,
         )
         events.append(
@@ -984,6 +1019,56 @@ def build_parsed_statement(
             accounts_map,
             label_prefix="Chavanni CSV" if error_prefix is not None else "statement-v1",
         )
+
+    # Validate same-file RSU vest/cover relationships: no duplicate vest keys across different
+    # dates, no cover sale dated before its vest, and no vest combining withholding with cover sales.
+    vest_dates_by_key: dict[tuple[str | None, str, str], tuple[date, bool]] = {}
+    for ev in events:
+        if ev.event_type != "RSU_VEST":
+            continue
+        vk = rsu_vest_key(ev.detail)
+        if not vk:
+            continue
+        acc_obj = accounts_map.get(ev.account_key)
+        owner_key = (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+        k = (owner_key, ev.instrument_key, vk)
+        has_wh = ev.detail.get("withheld_shares") not in (None, "") and Decimal(
+            str(ev.detail["withheld_shares"])
+        ) > Decimal("0")
+        prev = vest_dates_by_key.get(k)
+        if prev is not None and prev[0] != ev.trade_date:
+            raise _ev_err(
+                0,
+                "rsu_vest_key",
+                f"The same RSU vest key appears on multiple dates ({prev[0].isoformat()} and "
+                f"{ev.trade_date.isoformat()}). Give each vest date its own key.",
+            )
+        vest_dates_by_key[k] = (ev.trade_date, has_wh or (prev[1] if prev else False))
+    for ev in events:
+        if ev.event_type != "SELL":
+            continue
+        lk = rsu_linked_vest_key(ev.detail)
+        if not lk:
+            continue
+        acc_obj = accounts_map.get(ev.account_key)
+        owner_key = (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+        k = (owner_key, ev.instrument_key, lk)
+        vinfo = vest_dates_by_key.get(k)
+        if vinfo is not None:
+            v_date, has_wh = vinfo
+            if ev.trade_date < v_date:
+                raise _ev_err(
+                    0,
+                    "linked_vest_key",
+                    f"Cover sale on {ev.trade_date.isoformat()} cannot be before its linked "
+                    f"RSU vest on {v_date.isoformat()}.",
+                )
+            if has_wh:
+                raise _ev_err(
+                    0,
+                    "linked_vest_key",
+                    "That RSU vest already has withheld_shares and cannot also link a cover sale.",
+                )
 
     # Count repeats in file order only after every group has its final keys.
     seen_occ: dict[tuple[str, str], int] = defaultdict(int)

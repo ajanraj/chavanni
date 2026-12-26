@@ -110,6 +110,36 @@ export function useHoldingsEvents({
     [events, selectedEventIds]
   );
 
+  const selectedLinkedCoverCount = useMemo(() => {
+    const coverIds = new Set<number>();
+    for (const e of events) {
+      if (!selectedEventIds.has(e.id) || e.event_type !== "RSU_VEST" || !e.rsu_vest_key) continue;
+      const key = e.rsu_vest_key;
+      const pan = e.owner_pan ?? "";
+      const hasSurvivingVest = events.some(
+        (other) =>
+          !selectedEventIds.has(other.id) &&
+          other.event_type === "RSU_VEST" &&
+          other.instrument_id === e.instrument_id &&
+          (other.owner_pan ?? "") === pan &&
+          other.rsu_vest_key === key
+      );
+      if (hasSurvivingVest) continue;
+      for (const other of events) {
+        if (
+          !selectedEventIds.has(other.id) &&
+          other.event_type === "SELL" &&
+          other.instrument_id === e.instrument_id &&
+          (other.owner_pan ?? "") === pan &&
+          other.linked_vest_key === key
+        ) {
+          coverIds.add(other.id);
+        }
+      }
+    }
+    return coverIds.size;
+  }, [events, selectedEventIds]);
+
   const filteredEvents = useMemo(() => {
     if (evFilter === "all") return events;
     return events.filter((e) => {
@@ -186,6 +216,22 @@ export function useHoldingsEvents({
                   className="px-1.5 py-0.5 text-2xs font-semibold rounded-badge border whitespace-nowrap border-rule-strong bg-surface-sunken text-ink-muted"
                 >
                   NPS scheme change
+                </span>
+              )}
+              {ev.linked_vest_key && (
+                <span
+                  title="Sold to cover tax for linked RSU vest"
+                  className="px-1.5 py-0.5 text-2xs font-semibold rounded-badge border whitespace-nowrap border-rule-strong bg-surface-sunken text-ink-muted"
+                >
+                  Cover sale
+                </span>
+              )}
+              {ev.event_type === "RSU_VEST" && ev.withheld_shares && (
+                <span
+                  title={`${ev.withheld_shares} shares withheld for tax`}
+                  className="px-1.5 py-0.5 text-2xs font-semibold rounded-badge border whitespace-nowrap border-rule-strong bg-surface-sunken text-ink-muted"
+                >
+                  {ev.withheld_shares} withheld
                 </span>
               )}
             </span>
@@ -354,10 +400,12 @@ export function useHoldingsEvents({
     setEditShortfall,
     deleteShortfall,
     setDeleteShortfall,
+    allEvents: events,
     filteredEvents,
     eventColumns,
     editHint,
     selectedHasSchemeChange,
+    selectedLinkedCoverCount,
     onDeleteEvent,
   };
 }

@@ -319,7 +319,24 @@ def _epf_duplicate_reason(
         if ev.event_type == "DIVIDEND"
         else []
     )
-    if not split_keys and not has_taxable and not foreign_div_keys:
+    rsu_detail_keys = (
+        [
+            key
+            for key in (
+                "vested_shares",
+                "withheld_shares",
+                "salary_tax_withheld",
+                "employer_tax_inr_per_share",
+                "grant_number",
+                "vest_date",
+                "vest_period",
+            )
+            if str(detail.get(key) or "").strip()
+        ]
+        if ev.event_type == "RSU_VEST"
+        else []
+    )
+    if not split_keys and not has_taxable and not foreign_div_keys and not rsu_detail_keys:
         return base_reason
     row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (held_id,)).fetchone()
     try:
@@ -385,6 +402,39 @@ def _epf_duplicate_reason(
                 "The foreign tax withheld details in this file won't be saved because this "
                 "dividend is already in your ledger. Edit the dividend under "
                 f"Holdings → Ledger events to {verb} them."
+            )
+    if rsu_detail_keys:
+        rsu_decimal_keys = {
+            "vested_shares",
+            "withheld_shares",
+            "salary_tax_withheld",
+            "employer_tax_inr_per_share",
+        }
+        same_rsu = True
+        for key in rsu_detail_keys:
+            if key not in existing:
+                same_rsu = False
+                break
+            if key in rsu_decimal_keys:
+                if not _same_decimal(existing.get(key), detail.get(key)):
+                    same_rsu = False
+                    break
+            else:
+                if str(existing.get(key) or "").strip() != str(detail.get(key) or "").strip():
+                    same_rsu = False
+                    break
+        if same_rsu:
+            notes.append("The RSU vest details match the saved vest.")
+        else:
+            verb = (
+                "change"
+                if any(k in existing for k in rsu_detail_keys)
+                else "add"
+            )
+            notes.append(
+                "The RSU vest details in this file won't be saved because this vest is already "
+                "in your ledger. Edit the vest under Holdings → Ledger events to "
+                f"{verb} them."
             )
     return f"Duplicate: {base_reason[0].lower() + base_reason[1:]} {' '.join(notes)}"
 
@@ -1805,6 +1855,58 @@ def preview_statement(
                                 row_count=count,
                             )
                         )
+
+    # Cross-file RSU integrity checks for new/conflict rows against active ledger entries:
+    # refuse combining withheld shares with linked cover sales, cover sales dated before their
+    # vest, or reusing the same vest key on a different date for the same owner & instrument group.
+    if not already_imported and not is_reread:
+        from chavanni.core.rsu import (
+            rsu_linked_vest_key,
+            rsu_vest_key,
+            validate_rsu_cross_file_event,
+        )
+
+        parsed_acc_by_key = {a.account_key: a for a in parsed.accounts}
+        for diff in safe_diff_events:
+            if diff.status not in ("new", "conflict"):
+                continue
+            ev = diff.event
+            if ev.event_type == "SELL":
+                if not rsu_linked_vest_key(ev.detail):
+                    continue
+            elif ev.event_type == "RSU_VEST":
+                if not rsu_vest_key(ev.detail):
+                    continue
+            else:
+                continue
+            inst_obj = parsed.instruments.get(ev.instrument_key)
+            if inst_obj is None:
+                continue
+            inst_row_chk = _find_existing_instrument(
+                conn,
+                inst_obj,
+                pinned_id=inst_pins.get(ev.instrument_key),
+            )
+            if inst_row_chk is None:
+                continue
+            inst_id_chk = int(inst_row_chk["id"])
+            acc_obj = parsed_acc_by_key.get(ev.account_key)
+            eff_pan_chk = (
+                effective_pan_by_key.get(ev.account_key)
+                or (acc_obj.holder_pans[0] if acc_obj and acc_obj.holder_pans else None)
+                or assumed_pan
+            )
+            try:
+                validate_rsu_cross_file_event(
+                    conn,
+                    instrument_id=inst_id_chk,
+                    owner_pan=eff_pan_chk,
+                    event_type=ev.event_type,
+                    trade_date=ev.trade_date,
+                    detail=ev.detail,
+                )
+            except ValueError as exc:
+                raise IngestionError(str(exc)) from exc
 
     foreign_isin_list = sorted(foreign_isin_names)
     if foreign_isin_list:
