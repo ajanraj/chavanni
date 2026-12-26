@@ -6,6 +6,7 @@ import csv
 import io
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -296,6 +297,37 @@ def _parse_dpc9_positional_fields(
     return isin, name or isin, ev_type, t_date, abs(qty), Decimal("0"), drcr, narration, False
 
 
+def _rows_moving_no_units(
+    rows: Sequence[tuple[int, str, Decimal, Decimal]],
+    opening: Decimal | None,
+    closing: Decimal | None,
+) -> set[int]:
+    """Line numbers of one share's DPC9 rows that leave its balance unchanged.
+
+    CDSL lists marks such as an early pay-in block (EP-IREM) and its release (EP-REVL) as a credit
+    and a debit, but the balance column shows that no units moved. Trust the column only when the
+    opening balance is given, every other row moves it by exactly its units in its direction, and
+    the closing balance agrees. With no closing balance, at least one row must move units, so a
+    file of marks alone keeps every row. Otherwise keep every row.
+    """
+    if opening is None:
+        return set()
+    balance = opening
+    unchanged: set[int] = set()
+    moved = False
+    for line_no, ev_type, qty, after in rows:
+        if after == balance:
+            unchanged.add(line_no)
+            continue
+        if after != (balance + qty if ev_type == "TRANSFER_IN" else balance - qty):
+            return set()
+        moved = True
+        balance = after
+    if (closing is None and not moved) or (closing is not None and closing != balance):
+        return set()
+    return unchanged
+
+
 def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
     """Parse CDSL Easi DPC9 line-typed (~-separated) statement text."""
     text = decode_statement_text(data, "CDSL DPC9 statement")
@@ -337,6 +369,29 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
         desc, detail = _dpc9_detail(drcr, name, narration, unclear=unclear)
         raw_events.append((boid, isin, ev_type, t_date, qty, price, desc, detail))
 
+    # Rows of the current share wait until it ends, so its running balance can be checked. Any
+    # row that can't be read, or a cut-off balance, means the balances can't be trusted.
+    pending: list[tuple[int, str, tuple[Any, ...], Decimal]] = []
+    opening: Decimal | None = None
+    balances_ok = True
+    unchanged_rows = 0
+
+    def _flush_share(closing: Decimal | None = None) -> None:
+        nonlocal opening, balances_ok, unchanged_rows
+        rows = list(pending)
+        skip: set[int] = set()
+        if balances_ok and len({bo for _n, bo, _txn, _after in rows}) <= 1:
+            skip = _rows_moving_no_units(
+                [(n, txn[2], txn[4], after) for n, _bo, txn, after in rows], opening, closing
+            )
+        pending.clear()
+        opening = None
+        balances_ok = True
+        unchanged_rows += len(skip)
+        for line_no, boid, txn, _after in rows:
+            if line_no not in skip:
+                _record_txn(boid, *txn)
+
     lines = text.splitlines()
     for line_no, raw_line in enumerate(lines, start=1):
         line = raw_line.strip()
@@ -345,6 +400,24 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             continue
         parts = [p.strip() for p in line.split("~")]
         rec = parts[0]
+        if rec == "03":
+            _flush_share()
+            if len(parts) >= 6 and parts[2].lower() == "opening balance":
+                opening = _dec(parts[5])
+        elif rec == "05" and len(parts) >= 3 and parts[2].lower() == "closing balance":
+            closing = _dec(parts[5]) if len(parts) >= 6 else None
+            # A closing balance cut off by a missing final newline is still safe: it is used only
+            # when it equals the running balance.
+            if closing is None:
+                balances_ok = False
+            _flush_share(closing)
+            _register_bo(cur_bo_id)
+            continue
+        elif rec != "04":
+            # Only a new account or share ends the rows cleanly; any other row may move units.
+            if rec not in ("01", "02"):
+                balances_ok = False
+            _flush_share()
 
         if rec == "01" and len(parts) >= 2:
             cur_isin = None
@@ -408,9 +481,12 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
             _register_bo(cur_bo_id)
         elif rec == "04":
             if len(parts) < 4:
+                balances_ok = False
                 warnings.append(f"Line {line_no}: skipped incomplete DPC9 04 transaction row.")
                 continue
             if len(parts) <= 7 and ISIN_RE.match(parts[1].upper()):
+                balances_ok = False
+                _flush_share()
                 _register_bo(cur_bo_id)
                 isin = parts[1].upper()
                 name = parts[2] or isin
@@ -430,9 +506,19 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 has_isin = any(ISIN_RE.match(p.upper()) for p in parts)
                 parsed_txn = None
                 if has_isin:
+                    balances_ok = False
+                    _flush_share()
                     parsed_txn = _parse_dpc9_hybrid_fields(parts, cur_name)
                 elif cur_isin and not cur_share_bad:
                     parsed_txn = _parse_dpc9_positional_fields(parts, cur_isin, cur_name)
+                if parsed_txn is not None and not has_isin:
+                    after = _dec(parts[5])
+                    assert after is not None
+                    if value_open and len(parts) == 6:
+                        balances_ok = False
+                    pending.append((line_no, cur_bo_id, parsed_txn, after))
+                    continue
+                balances_ok = False
                 if parsed_txn is not None:
                     _record_txn(cur_bo_id, *parsed_txn)
                 elif has_isin:
@@ -521,6 +607,12 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                     _ensure_instrument(instruments, isin, name)
                     raw_snapshots.append((row_bo, isin, snap_d, units, val))
 
+    _flush_share()
+    if unchanged_rows:
+        warnings.append(
+            f"Skipped {unchanged_rows} row(s) that left the share balance unchanged, such as "
+            "early pay-in marks around a sale. They moved no units."
+        )
     if not bo_order:
         bo_order.append(cur_bo_id)
 
