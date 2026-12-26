@@ -651,7 +651,10 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
                 key=lambda c: (c.coverage_start or date.min, c.coverage_end or date.min),
             )
             source_snaps = [s for s in snaps if s.source_kind == source_kind]
-            statement_date = max((s.as_of for s in source_snaps), default=None)
+            # Each file's own latest date: an account can have many statements from one source.
+            statement_dates: dict[int | None, date] = {
+                s.import_file_id: s.as_of for s in sorted(source_snaps, key=lambda s: s.as_of)
+            }
             if not source_covs:
                 rows.append(
                     {
@@ -666,7 +669,7 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
                         ),
                         "coverage_start": None,
                         "coverage_end": None,
-                        "statement_date": statement_date,
+                        "statement_date": max(statement_dates.values(), default=None),
                         "imported_date": None,
                     }
                 )
@@ -685,7 +688,7 @@ def _statement_rows(ledger: Ledger, pan: str) -> list[dict[str, object]]:
                         ),
                         "coverage_start": cov.coverage_start,
                         "coverage_end": cov.coverage_end,
-                        "statement_date": statement_date or cov.coverage_end,
+                        "statement_date": statement_dates.get(cov.import_file_id, cov.coverage_end),
                         "imported_date": cov.import_date,
                     }
                 )
