@@ -337,6 +337,71 @@ def test_dpc9_skips_early_pay_in_marks_that_leave_the_balance_unchanged() -> Non
     ]
 
 
+def _hdfc_dpc9(start: str, end: str, opening: int, rows: str, closing: int) -> bytes:
+    return (
+        f"01~12081600~1208160012345678~ABCDE1234F~{start}~{end}\n"
+        f"02~{HDFC}~HDFC BANK LTD~S1~0~EQ\n"
+        f"03~{start}~Opening Balance~~~{opening}.000\n"
+        f"{rows}"
+        f"05~{end}~Closing Balance~~~{closing}.000\n"
+    ).encode()
+
+
+def _import_adding_every_row(conn, cfg, raw: bytes, name: str) -> None:
+    prev = preview_import(conn, raw, name)
+    commit_import(
+        conn,
+        cfg,
+        prev,
+        raw,
+        pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
+        depository_answers={g.group_key: "add" for g in prev.depository_groups},
+    )
+
+
+def _bought_30_sold_15(tmp_path: Path) -> tuple[Config, sqlite3.Connection]:
+    cfg, conn = _setup(tmp_path)
+    _import(
+        conn,
+        cfg,
+        _zerodha_file([
+            ("HDFCBANK", HDFC, "2026-06-10", "buy", "30", "100.00", "B1"),
+            ("HDFCBANK", HDFC, "2026-09-02", "sell", "15", "110.00", "S1"),
+        ]),
+        "tb.csv",
+    )
+    return cfg, conn
+
+
+_MARK = "04~31082026~EP-IREM Txn:1~C~15.000~30.000~~~~\n"
+_RELEASE_AND_SALE = (
+    "04~02092026~EP-REVL Txn:2~D~15.000~30.000~~~~\n"
+    "04~03092026~EP-DR Txn:3~D~15.000~15.000~~~~\n"
+)
+
+
+def test_dpc9_mark_and_release_in_different_statements_move_no_units(tmp_path: Path) -> None:
+    cfg, conn = _bought_30_sold_15(tmp_path)
+    august = _hdfc_dpc9("01082026", "31082026", 30, _MARK, 30)
+    september = _hdfc_dpc9("01092026", "30092026", 30, _RELEASE_AND_SALE, 15)
+    assert parse_cdsl_dpc9(august).events == []
+    _import_adding_every_row(conn, cfg, august, "aug.dpc9")
+    _import_adding_every_row(conn, cfg, september, "sep.dpc9")
+    assert _units_of(conn) == Decimal("15")
+    conn.close()
+
+
+def test_dpc9_without_a_final_newline_still_skips_the_marks(tmp_path: Path) -> None:
+    cfg, conn = _bought_30_sold_15(tmp_path)
+    quarter = _hdfc_dpc9("01072026", "30092026", 30, _MARK + _RELEASE_AND_SALE, 15)
+    september = _hdfc_dpc9("01092026", "30092026", 30, _RELEASE_AND_SALE, 15).rstrip(b"\n")
+    assert len(parse_cdsl_dpc9(september).events) == 1
+    _import_adding_every_row(conn, cfg, quarter, "q.dpc9")
+    _import_adding_every_row(conn, cfg, september, "sep.dpc9")
+    assert _units_of(conn) == Decimal("15")
+    conn.close()
+
+
 @pytest.mark.parametrize(
     ("rows", "count"),
     [

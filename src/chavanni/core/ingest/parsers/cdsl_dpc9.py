@@ -306,8 +306,9 @@ def _rows_moving_no_units(
 
     CDSL lists marks such as an early pay-in block (EP-IREM) and its release (EP-REVL) as a credit
     and a debit, but the balance column shows that no units moved. Trust the column only when the
-    opening balance is given, every other row moves it by exactly its units in its direction, at
-    least one row does, and any closing balance agrees. Otherwise keep every row.
+    opening balance is given, every other row moves it by exactly its units in its direction, and
+    the closing balance agrees. With no closing balance, at least one row must move units, so a
+    file of marks alone keeps every row. Otherwise keep every row.
     """
     if opening is None:
         return set()
@@ -322,7 +323,7 @@ def _rows_moving_no_units(
             return set()
         moved = True
         balance = after
-    if not moved or (closing is not None and closing != balance):
+    if (closing is None and not moved) or (closing is not None and closing != balance):
         return set()
     return unchanged
 
@@ -405,7 +406,9 @@ def parse_cdsl_dpc9(data: bytes) -> ParsedStatement:
                 opening = _dec(parts[5])
         elif rec == "05" and len(parts) >= 3 and parts[2].lower() == "closing balance":
             closing = _dec(parts[5]) if len(parts) >= 6 else None
-            if closing is None or (value_open and len(parts) == 6):
+            # A closing balance cut off by a missing final newline is still safe: it is used only
+            # when it equals the running balance.
+            if closing is None:
                 balances_ok = False
             _flush_share(closing)
             _register_bo(cur_bo_id)
