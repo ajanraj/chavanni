@@ -107,11 +107,11 @@ SPLIT_DAY = date(2025, 6, 16)
 SAME_DAY = _yahoo(date(2025, 1, 1), {date.max: 930.0}, {SPLIT_DAY: 2})
 
 
-def _record(world: World, iid: int, kind: str, ratio_num: str) -> None:
+def _record(world: World, iid: int, kind: str, ratio_num: str, ex_date: date = SPLIT_DAY) -> None:
     draft = parse_draft(
         instrument_id=iid,
         action_kind=kind,
-        ex_date=SPLIT_DAY.isoformat(),
+        ex_date=ex_date.isoformat(),
         ratio_num=ratio_num,
         ratio_den="1",
     )
@@ -170,13 +170,13 @@ def test_saved_prices_wait_until_yahoo_lists_a_recorded_bonus(world: World) -> N
     assert _history(world, iid)[date(2025, 1, 1)] == D("220")
 
 
-@pytest.mark.parametrize(("cost", "later"), [("300", 2), ("2500", 2), ("300", 0.5)])
-def test_a_repair_spoils_no_right_price(world: World, cost: str, later: float) -> None:
+@pytest.mark.parametrize("cost", ["300", "2500"])
+def test_a_repair_spoils_no_right_price(world: World, cost: str) -> None:
     iid = _share(world)
     world.event(world.acc_a, iid, "OPENING_LOT", "2025-01-08", "10", cost)
     _price_file(world, TODAY, "INE000A01011", "50")
     # Saved while Yahoo listed both actions. It then lists only the first, but adjusts for both.
-    both = {SPLIT_DAY: 2, date(2026, 6, 15): later}
+    both = {SPLIT_DAY: 2, date(2026, 6, 15): 2}
     _sync(world, _yahoo(date(2025, 1, 1), {date.max: 50.0}, both))
     saved = _history(world, iid)
     _record(world, iid, "SPLIT", "2")
@@ -187,6 +187,38 @@ def test_a_repair_spoils_no_right_price(world: World, cost: str, later: float) -
     assert history.keys() == saved.keys()
     for day, px in saved.items():
         assert history[day] == px if day >= SPLIT_DAY else history[day] >= px
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_a_repair_waits_while_yahoo_misses_a_later_consolidation(world: World, recorded: bool) -> None:
+    # Recorded: the share has its ISIN from before the split, so its history stops there.
+    iid = _share(world, isin="INE000A01029" if recorded else "INE000A01011")
+    world.event(world.acc_a, iid, "OPENING_LOT", "2025-01-08", "10", "300")
+    _price_file(world, TODAY, "INE000A01011", "50")
+    later = date(2026, 6, 15)
+    both = _yahoo(date(2025, 1, 1), {date.max: 50.0}, {SPLIT_DAY: 2, later: 0.5})
+    _sync(world, both)
+    saved = _history(world, iid)
+    assert {px for day, px in saved.items() if day < SPLIT_DAY} == {D("50")}
+    assert (max(saved) < SPLIT_DAY) == recorded
+
+    _record(world, iid, "SPLIT", "2")
+    if recorded:
+        _record(world, iid, "SPLIT", "0.5", later)
+    else:
+        _record(world, iid, "BONUS", "4")
+    incomplete = _yahoo(date(2025, 1, 1), {date.max: 50.0}, {SPLIT_DAY: 2})
+    for _ in range(2):  # it asks again each time
+        assert _sync(world, incomplete, only_gaps=True)[1] == 1
+        assert _history(world, iid) == saved
+
+    _sync(world, both, only_gaps=True)
+    history = _history(world, iid)
+    before = D("50") if recorded else D("250")
+    assert {px for day, px in history.items() if day < SPLIT_DAY} == {before}
+    assert {px for day, px in history.items() if SPLIT_DAY <= day < later} == {D("25")}
+    assert {px for day, px in history.items() if day >= later} == {D("50")}
+    assert _sync(world, both, only_gaps=True)[1] == 0
 
 
 def test_an_old_isin_gets_no_price_from_after_its_split(world: World) -> None:

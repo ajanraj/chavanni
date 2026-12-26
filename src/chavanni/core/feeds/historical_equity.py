@@ -507,6 +507,27 @@ def _too_low_before(
     return max(found, default=None)
 
 
+def _misses_a_consolidation(
+    parsed: Collection[tuple[date, Decimal]],
+    splits: Collection[date],
+    closes: Mapping[date, Decimal],
+    recorded_splits: Mapping[date, float],
+    since: date,
+    today: date,
+) -> bool:
+    """Whether Yahoo's answer adjusts for a consolidation after `since` that it doesn't list.
+
+    Its prices are then too high: a recorded consolidation isn't in its list, or its prices from
+    `since` on are well above the saved ones.
+    """
+    return any(
+        since < ex <= today and factor < 1 and ex not in splits
+        for ex, factor in recorded_splits.items()
+    ) or any(
+        day >= since and day in closes and px > closes[day] * Decimal("1.2") for day, px in parsed
+    )
+
+
 def sync_historical_equity_prices(
     conn: sqlite3.Connection,
     http: httpx.Client | None = None,
@@ -520,7 +541,8 @@ def sync_historical_equity_prices(
     Yahoo Finance is asked about one ticker at a time, so it learns what is held. Nothing is sent
     when the `per_holding_lookups_enabled` setting is off. `only_gaps` skips a share whose stored
     prices already cover the time since its first trade, unless a recorded split or bonus shows that
-    they are too low. Then only prices from before it change, and they only go up.
+    they are too low. Then only prices from before it change, and they only go up. They stay as they
+    are while Yahoo's answer misses a later consolidation.
 
     Raises `HistoryUnavailableError` when every request failed, so the job isn't shown as done.
     """
@@ -683,6 +705,11 @@ def sync_historical_equity_prices(
                 if had_network_error:
                     errored_instruments.append(inst_id)
                 continue
+
+            if too_low_before is not None and _misses_a_consolidation(
+                parsed, splits, closes, recorded_splits, too_low_before, today
+            ):
+                continue  # The next sync asks again.
 
             believable = _believable_prices(
                 parsed,
