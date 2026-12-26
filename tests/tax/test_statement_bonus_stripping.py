@@ -39,6 +39,7 @@ D = Decimal
 PAN = "ABCDE1234F"
 BO = "1208160012345678"
 ISIN = "INE040A01034"
+OTHER_ISIN = "INE467B01029"
 ORIGIN = {"Origin": "https://localhost"}
 CHAV_HEADER = (
     "account,institution,pan,kind,isin,ticker,name,event_type,trade_date,quantity,price,amount,fees\n"
@@ -567,7 +568,11 @@ def test_import_preview_links_multiple_rows_and_shows_the_same_mismatch_note_as_
         _import(
             conn,
             cfg,
-            _csv_file(_csv_row("BUY", "2025-05-01", "60", "200", "12000")),
+            _csv_file(
+                _csv_row("BUY", "2025-05-01", "60", "200", "12000"),
+                f"{BO},CDSL,{PAN},equity,{OTHER_ISIN},TCS,Tata Consultancy Services Ltd,"
+                "BUY,2025-05-01,1,3000,3000,0\n",
+            ),
             "buy60.csv",
         )
         action_id = _save_bonus(conn, cfg)  # 1:1, ex/record/allotment 1 Jun 2025
@@ -598,19 +603,43 @@ def test_import_preview_links_multiple_rows_and_shows_the_same_mismatch_note_as_
             pan_confirmations={u.account_key: PAN for u in prev.unconfirmed_accounts},
             depository_answers=answers,
         )
-        inst = int(
-            conn.execute("SELECT id FROM instruments WHERE isin = ?", (ISIN,)).fetchone()[0]
+        inst, other = (
+            int(conn.execute("SELECT id FROM instruments WHERE isin = ?", (isin,)).fetchone()[0])
+            for isin in (ISIN, OTHER_ISIN)
         )
         sess = create_session(conn, scope="full")
         with TestClient(create_app(cfg), base_url="https://localhost") as client:
             client.cookies.set(session_cookie_name(cfg), sess.session_id)
             detail = client.get(f"/api/holdings/{inst}").json()
-        # The holding banner carries the exact same note as the import preview.
+            other_detail = client.get(f"/api/holdings/{other}").json()
+        # The holding banner carries the exact same note as the import preview, on that share only.
         assert note in detail["bonus_credit_notes"]
+        assert other_detail["bonus_credit_notes"] == []
         assert _units_and_gain(conn)[0] == D(160)
         assert action_id > 0
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("other_share_has_bonus", [False, True])
+def test_bonus_on_shares_the_ledger_did_not_hold_is_noted_only_on_that_share(
+    world: World, other_share_has_bonus: bool
+) -> None:
+    inst = world.instrument()
+    other = world.instrument(name="Beta Ltd", isin="INE000B01019")
+    world.buy(world.acc_a, other, "2025-04-01", "10", "1000")
+    if other_share_has_bonus:
+        _action(world, other)
+    # No purchase before the ex-date, so the saved bonus gives this account nothing.
+    _action(world, inst)
+    _bonus_credit(world, world.acc_a, inst, "2025-06-01", "100")
+
+    with world.client() as client:
+        detail = client.get(f"/api/holdings/{inst}").json()
+        other_detail = client.get(f"/api/holdings/{other}").json()
+    (note,) = detail["bonus_credit_notes"]
+    assert "this bonus gives 0 shares, while the statement credits 100 shares" in note
+    assert other_detail["bonus_credit_notes"] == []
 
 
 # ---------------------------------------------------------------------------------------

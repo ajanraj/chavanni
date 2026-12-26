@@ -1503,17 +1503,12 @@ def statement_bonus_difference_notes(
     }
     out: list[str] = []
     noted_groups: set[tuple[int, str]] = set()
-    effect_inst_kind: dict[int, str] = {}
-    for aid, account_id in effects:
-        acc = ledger.accounts.get(account_id)
-        if acc is None:
-            continue
-        for actions in ledger.corporate_actions.values():
-            for ca in actions:
-                if ca.id == aid:
-                    inst = ledger.instruments.get(ca.instrument_id)
-                    if inst is not None:
-                        effect_inst_kind[aid] = inst.effective_kind
+    action_instruments = {
+        ca.id: ledger.instruments.get(ca.instrument_id)
+        for actions in ledger.corporate_actions.values()
+        for ca in actions
+        if action_id is None or ca.id == action_id
+    }
     for (aid, account_id), statement_units in sorted(
         totals.items(), key=lambda item: (item[0][0], item[0][1])
     ):
@@ -1522,22 +1517,13 @@ def statement_bonus_difference_notes(
         acc = ledger.accounts.get(account_id)
         if acc is None or (pan is not None and acc.owner_pan != pan):
             continue
-        inst_kind = ""
+        # A statement can credit a bonus the ledger gives no units for, so there may be no effect.
         effect = effects.get((aid, account_id))
-        # Bonuses are market-wide; get the instrument kind from the effect or the ledger action.
-        if effect is not None:
-            inst = ledger.instruments.get(effect.instrument_id)
-            inst_kind = inst.effective_kind if inst is not None else ""
-        else:
-            inst_kind = effect_inst_kind.get(aid, "")
+        inst = action_instruments.get(aid)
         bonus_units = effect.credited_units if effect is not None else ZERO
         from chavanni.core.ledger.engine import uses_whole_units
 
-        inst_whole = (
-            uses_whole_units(inst)
-            if inst is not None
-            else uses_whole_units(inst_kind)
-        )
+        inst_whole = inst is not None and uses_whole_units(inst)
         note = statement_bonus_difference_note(
             format_account_label(acc.institution, acc.external_id, acc.kind),
             bonus_units=bonus_units,
@@ -1581,15 +1567,9 @@ def statement_bonus_difference_notes(
         statement_total = statement_by_group.get(gkey, ZERO)
         if statement_total <= ZERO or bonus_total - statement_total < ONE:
             continue
-        aid = gkey[0]
         inst = ledger.instruments.get(inst_by_group.get(gkey, -1))
         inst_name = inst.name if inst is not None else "Bonus"
-        inst_kind = (
-            inst.effective_kind
-            if inst is not None
-            else effect_inst_kind.get(aid, "")
-        )
-        whole = inst_kind in ("equity", "etf")
+        whole = inst is not None and inst.effective_kind in ("equity", "etf")
         missing = bonus_total - statement_total
         noun = ("share" if bonus_total == ONE else "shares") if whole else "units"
         missing_noun = ("share" if missing == ONE else "shares") if whole else "units"
