@@ -515,7 +515,7 @@ def _misses_a_consolidation(
     since: date,
     today: date,
 ) -> bool:
-    """Whether Yahoo's answer adjusts for a consolidation after `since` that it doesn't list.
+    """Whether Yahoo's answer seems to miss a consolidation after `since` that it adjusts for.
 
     Its prices are then too high: a recorded consolidation isn't in its list, or its prices from
     `since` on are well above the saved ones.
