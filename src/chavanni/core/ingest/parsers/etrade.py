@@ -523,6 +523,29 @@ def _cell(row: list[Any], idx: int | None) -> Any:
     return row[idx]
 
 
+# Shares of a grant or purchase still in the plan. "Deferred / Pending Release" isn't one: those
+# shares aren't released, so they are not in the ledger either.
+_HELD_COLUMNS = ("sellable qty.", "blocked qty.", "pending sale qty.")
+
+
+def _held_shares(row: list[Any], cols: dict[str, int], *, espp: bool) -> Decimal | None:
+    """None when the row doesn't say, which is not the same as holding none.
+
+    A Restricted Stock grant can have blocked shares and none sellable, so there the two don't
+    overlap. ESPP rows repeat blocked shares as sellable. Where an overlap isn't known, the larger
+    figure is taken: counting shares twice would hide that some are gone.
+    """
+    sellable, blocked, pending = (
+        _parse_decimal(_cell(row, cols.get(name))) for name in _HELD_COLUMNS
+    )
+    if sellable is None:
+        return None
+    zero = Decimal("0")
+    if espp:
+        return max(sellable, blocked or zero, pending or zero)
+    return max(sellable, pending or zero) + (blocked or zero)
+
+
 def _map_restricted_stock_columns(header: list[Any]) -> dict[str, int]:
     """Map Restricted Stock columns by block position so duplicate headers never collide."""
     cols: dict[str, int] = {}
@@ -559,6 +582,8 @@ def _map_restricted_stock_columns(header: list[Any]) -> dict[str, int]:
                 cols["granted_qty"] = idx
             elif h in ("withheld qty.", "withheld qty") and "withheld_qty" not in cols:
                 cols["withheld_qty"] = idx
+            elif h in _HELD_COLUMNS and h not in cols:
+                cols[h] = idx
             elif h == "tax collection shares" and "tax_collection_shares" not in cols:
                 cols["tax_collection_shares"] = idx
             elif h == "net shares" and "net_shares" not in cols:
@@ -600,6 +625,7 @@ class _GrantBlock:
     sale_events: list[tuple[date, Decimal]]
     vest_schedules: list[tuple[str, date, Decimal, Decimal | None, Decimal | None]]
     tax_withholdings: list[tuple[str, str, Decimal | None, Decimal | None, Decimal | None]]
+    held: Decimal | None = None
 
 
 def _parse_benefit_history(
@@ -614,6 +640,7 @@ def _parse_benefit_history(
     warnings: list[str] = []
     info_notes: list[str] = []
     reported_sales: list[dict[str, Any]] = []
+    plan_balances: list[dict[str, Any]] = []
     gross_with_tax_by_symbol: dict[str, int] = defaultdict(int)
     missing_fmv_by_symbol: dict[str, int] = defaultdict(int)
     conflicting_gain_by_symbol: dict[str, int] = defaultdict(int)
@@ -652,7 +679,9 @@ def _parse_benefit_history(
                     continue
                 blk = blocks[current_key]
 
-                if rec == "event":
+                if rec == "grant":
+                    blk.held = _held_shares(row, cols, espp=False)
+                elif rec == "event":
                     ev_type = _clean_text(_cell(row, cols.get("event_type"))).casefold()
                     raw_ev_date = _cell(row, cols.get("event_date"))
                     raw_ev_qty = _cell(row, cols.get("event_qty"))
@@ -722,6 +751,17 @@ def _parse_benefit_history(
                             "year": sale_date.year,
                             "quantity": _dec_str(sale_qty),
                             "plan_type": "RS",
+                            "grant_number": blk.grant_number,
+                        }
+                    )
+                if blk.held is not None and blk.vest_schedules:
+                    plan_balances.append(
+                        {
+                            "symbol": sym,
+                            "plan_type": "RS",
+                            "grant_number": blk.grant_number,
+                            "last_received": max(vs[1] for vs in blk.vest_schedules).isoformat(),
+                            "held": _dec_str(blk.held),
                         }
                     )
 
@@ -960,6 +1000,8 @@ def _parse_benefit_history(
                     espp_cols["tax_collection_shares"] = idx
                 elif h == "net shares":
                     espp_cols["net_shares"] = idx
+                elif h in _HELD_COLUMNS:
+                    espp_cols[h] = idx
                 elif h == "discount percent":
                     espp_cols["discount_pct"] = idx
                 elif h == "grant date fmv":
@@ -975,6 +1017,7 @@ def _parse_benefit_history(
 
             last_espp_symbol = ""
             espp_fallback_price_count = 0
+            espp_held: dict[str, tuple[date, Decimal | None]] = {}
             for row in rows[1:]:
                 rec = _clean_text(_cell(row, espp_cols.get("record_type"))).casefold()
                 if not rec or rec == "summary":
@@ -1028,6 +1071,13 @@ def _parse_benefit_history(
                 )
                 if qty <= 0:
                     continue
+
+                held = _held_shares(row, espp_cols, espp=True)
+                last, total = espp_held.get(sym, (p_date, Decimal("0")))
+                espp_held[sym] = (
+                    max(last, p_date),
+                    total + held if total is not None and held is not None else None,
+                )
 
                 purchase_fmv = _parse_decimal(_cell(row, espp_cols.get("purchase_date_fmv")))
                 purchase_price = _parse_decimal(_cell(row, espp_cols.get("purchase_price")))
@@ -1097,6 +1147,16 @@ def _parse_benefit_history(
                         description=f"E*TRADE ESPP BUY {sym}",
                     )
                 )
+            plan_balances.extend(
+                {
+                    "symbol": sym,
+                    "plan_type": "ESPP",
+                    "last_received": last.isoformat(),
+                    "held": _dec_str(total),
+                }
+                for sym, (last, total) in espp_held.items()
+                if total is not None
+            )
             if espp_fallback_price_count:
                 warnings.append(
                     f"{espp_fallback_price_count} ESPP purchase(s) lacked Purchase Date FMV; "
@@ -1173,6 +1233,8 @@ def _parse_benefit_history(
     source_facts: dict[str, Any] = {}
     if reported_sales:
         source_facts["etrade_reported_sales"] = reported_sales
+    # Also when empty: without this key the file was read before balances were kept.
+    source_facts["etrade_plan_balances"] = plan_balances
 
     return ParsedStatement(
         source_kind=SOURCE_KIND_BENEFIT_HISTORY,

@@ -8,6 +8,7 @@ import {
 } from "../components/ui/icons";
 import React, { useMemo, useState } from "react";
 import type { components } from "../api/schema";
+import { LongText } from "../components/common/LongText";
 import { BackupHealthSection } from "../components/datahealth/BackupHealthSection";
 import { Money } from "../components/money/Money";
 import { Badge, Button, buttonClass, Callout, Card } from "../components/ui";
@@ -40,11 +41,45 @@ export interface DataHealthPageProps {
   onChanged?: () => Promise<void>;
 }
 
-function ListingNotKnownGroup({
+interface InstrumentQuestion {
+  endpoint: string;
+  answerField: string;
+  ask: (subject: string) => string;
+  yes: string;
+  no: string;
+  allYes: string;
+  allNo: string;
+}
+
+const INSTRUMENT_QUESTIONS: Record<string, InstrumentQuestion> = {
+  listing_not_known: {
+    endpoint: "/api/instruments/listing/batch",
+    answerField: "indian_listed",
+    ask: (subject) => `Is ${subject} listed in India?`,
+    yes: "Listed in India",
+    no: "Not listed",
+    allYes: "All listed in India",
+    allNo: "All not listed in India",
+  },
+  foreign_kind_not_known: {
+    endpoint: "/api/instruments/company-share/batch",
+    answerField: "company_share",
+    ask: (subject) => `Is ${subject} a company share, or an ETF or fund?`,
+    yes: "Company share",
+    no: "ETF or fund",
+    allYes: "All company shares",
+    allNo: "All ETFs or funds",
+  },
+};
+
+/** One yes/no question about several instruments, saved together. */
+function InstrumentQuestionGroup({
+  question,
   items,
   privacy,
   onChanged,
 }: {
+  question: InstrumentQuestion;
   items: DataHealthItemDto[];
   privacy: boolean;
   onChanged?: () => Promise<void>;
@@ -79,7 +114,7 @@ function ListingNotKnownGroup({
       .filter((it) => it.instrument_id != null && typeof choices[it.instrument_id] === "boolean")
       .map((it) => ({
         instrument_id: it.instrument_id as number,
-        indian_listed: choices[it.instrument_id as number],
+        [question.answerField]: choices[it.instrument_id as number],
       }));
     if (answers.length === 0) return;
     setBusy(true);
@@ -87,7 +122,7 @@ function ListingNotKnownGroup({
     try {
       const BATCH_LIMIT = 200;
       for (let i = 0; i < answers.length; i += BATCH_LIMIT) {
-        await apiJson("/api/instruments/listing/batch", {
+        await apiJson(question.endpoint, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ answers: answers.slice(i, i + BATCH_LIMIT) }),
@@ -96,7 +131,7 @@ function ListingNotKnownGroup({
       setChoices({});
       if (onChanged) await onChanged();
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Could not save listing answers.");
+      setErr(e instanceof Error ? e.message : "Could not save the answers.");
     } finally {
       setBusy(false);
     }
@@ -107,10 +142,10 @@ function ListingNotKnownGroup({
       <div className="p-3.5 bg-surface flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" disabled={busy} onClick={() => setAll(true)}>
-            All listed in India
+            {question.allYes}
           </Button>
           <Button size="sm" disabled={busy} onClick={() => setAll(false)}>
-            All not listed in India
+            {question.allNo}
           </Button>
         </div>
         <Button
@@ -148,7 +183,7 @@ function ListingNotKnownGroup({
                   </p>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0" role="group" aria-label={`Is ${item.subject} listed in India?`}>
+              <div className="flex items-center gap-2 shrink-0" role="group" aria-label={question.ask(item.subject)}>
                 <Button
                   size="sm"
                   variant={choice === true ? "primary" : "secondary"}
@@ -156,7 +191,7 @@ function ListingNotKnownGroup({
                   aria-pressed={choice === true}
                   onClick={() => setChoices((prev) => ({ ...prev, [iid]: true }))}
                 >
-                  Listed in India
+                  {question.yes}
                 </Button>
                 <Button
                   size="sm"
@@ -165,7 +200,7 @@ function ListingNotKnownGroup({
                   aria-pressed={choice === false}
                   onClick={() => setChoices((prev) => ({ ...prev, [iid]: false }))}
                 >
-                  Not listed
+                  {question.no}
                 </Button>
               </div>
             </li>
@@ -647,9 +682,10 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                         {group.items.length} item{group.items.length === 1 ? "" : "s"}
                       </Badge>
                     </div>
-                    <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
-                      {maskText(group.explanation, privacy)}
-                    </p>
+                    <LongText
+                      className="text-sm text-ink-muted leading-relaxed max-w-3xl"
+                      text={maskText(group.explanation, privacy)}
+                    />
                   </div>
                   <ul className="divide-y divide-rule">
                     {group.items.map((item) => (
@@ -794,13 +830,15 @@ export const DataHealthPage: React.FC<DataHealthPageProps> = ({
                           {group.items.length} item{group.items.length === 1 ? "" : "s"}
                         </Badge>
                       </div>
-                      <p className="text-sm text-ink-muted leading-relaxed max-w-3xl">
-                        {maskText(group.explanation, privacy)}
-                      </p>
+                      <LongText
+                        className="text-sm text-ink-muted leading-relaxed max-w-3xl"
+                        text={maskText(group.explanation, privacy)}
+                      />
                     </div>
                   </div>
-                  {group.code === "listing_not_known" ? (
-                    <ListingNotKnownGroup
+                  {INSTRUMENT_QUESTIONS[group.code] ? (
+                    <InstrumentQuestionGroup
+                      question={INSTRUMENT_QUESTIONS[group.code]}
                       items={group.items}
                       privacy={privacy}
                       onChanged={onChanged}

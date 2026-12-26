@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
@@ -22,6 +22,8 @@ from chavanni.core.ledger.engine import (
     latest_price,
     replay_lots,
     scheme_class_on,
+    tax_basis_ledger,
+    tax_basis_replay,
 )
 from chavanni.core.ledger.fmv_2018 import (
     DUAL_LISTING_VALUE_NOTE,
@@ -30,6 +32,9 @@ from chavanni.core.ledger.fmv_2018 import (
 )
 from chavanni.core.ledger.fmv_2018 import USER_SOURCE as FMV_USER_SOURCE
 from chavanni.core.ledger.models import (
+    EMPLOYEE_COST_EMPLOYER_VALUE,
+    EMPLOYEE_COST_MONTH_END,
+    EMPLOYEE_COST_UNKNOWN,
     HUNDRED,
     ZERO,
     Ledger,
@@ -41,11 +46,16 @@ from chavanni.core.ledger.models import (
 from chavanni.core.ledger.quality import (
     COST_UNKNOWN,
     CUSTOM_ASSET_TAX_UNSUPPORTED,
+    EARLIER_SALES_MISSING,
+    FOREIGN_BY_HAND_RULE_ID,
+    FOREIGN_KIND_NOT_KNOWN,
     FX_RATE_MISSING,
     LISTING_NOT_KNOWN,
     NPS_TAX_UNSUPPORTED,
     OPENING_BONUS_UNVERIFIED_NOTE,
     PURCHASE_DATE_UNKNOWN,
+    RESIDENCY_NOT_KNOWN,
+    SALE_NOT_RECORDED,
     SALE_PRICE_UNKNOWN,
     SGB_MATURITY_UNKNOWN,
     UNMATCHED_DISPOSAL,
@@ -53,6 +63,13 @@ from chavanni.core.ledger.quality import (
     effective_fmv_2018_per_unit,
     fmv_2018_value_for_instrument,
     is_bonus_credit,
+)
+from chavanni.core.ledger.reported_sales import (
+    MissingSales,
+    ShortSale,
+    holdings_in_doubt,
+    missing_before,
+    missing_reported_sales,
 )
 from chavanni.core.log_redaction import mask_pans_in_text
 from chavanni.core.number_format import format_inr
@@ -64,10 +81,29 @@ from chavanni.core.tax.bonus_stripping import (
     harvest_loss_ignored_note,
     unlinked_statement_bonus_credits,
 )
+from chavanni.core.tax.foreign import (
+    COST_AT_MARKET_RATE,
+    ETRADE_LOTS_ASSUMPTION,
+    SAME_DAY_LOSS_NOTE,
+    SAME_DAY_NOTE,
+    TRADE_DAY_FIGURES_NOTE,
+    ForeignGainDetail,
+    ForeignTaxStatus,
+    OtherMethodTotals,
+    cost_note,
+    employer_value_request,
+    foreign_gain_detail,
+    foreign_sale_by_hand,
+    foreign_tax_status,
+    is_foreign_currency,
+    is_same_day_market_buy,
+    other_method_totals,
+)
 from chavanni.core.tax.fund_class import (
     GUESSED_NOTE,
     SOURCE_AMFI,
     SOURCE_GUESS,
+    SOURCE_KIND,
     elss_status,
     instrument_manual_tax_reason,
 )
@@ -84,6 +120,7 @@ from chavanni.core.tax.rules import (
     account_holds_in_demat,
     add_months,
     classify_disposal,
+    classify_foreign_share,
     equity_ltcg_exemption,
     estimate_leaves_out,
     grandfathering_applies,
@@ -166,6 +203,8 @@ class RealizedGainRow:
     demat_link_note: str | None = None
     demat_link_account_id: int | None = None
     fmv_2018_source_instrument_id: int | None = None
+    # The foreign-currency figures, rates and other method of a foreign share's sale.
+    foreign: ForeignGainDetail | None = None
 
 
 def _note_with_guess(note: str | None, source: str) -> str | None:
@@ -241,6 +280,16 @@ class SpeculativeGainRow:
     rule_evidence: str | None = "unverified"
 
 
+_LEFT_OUT_ASSUMPTION = "This sale is left out of every total until what is missing is entered."
+
+_BY_HAND_REASONS = (
+    CUSTOM_ASSET_TAX_UNSUPPORTED,
+    LISTING_NOT_KNOWN,
+    FOREIGN_KIND_NOT_KNOWN,
+    RESIDENCY_NOT_KNOWN,
+)
+
+
 @dataclass(frozen=True, slots=True)
 class IncompleteGainRow:
     """A sale (one FIFO slice or unmatched units) whose gain can't be worked out. It is listed,
@@ -264,7 +313,8 @@ class IncompleteGainRow:
     acq_date: date | None
     sell_date: date
     holding_days: int | None
-    units: Decimal
+    # None for unrecorded sales whose shares can't be told apart by year.
+    units: Decimal | None
     actual_cost: Decimal | None
     sale_consideration: Decimal | None
     transfer_expenses: Decimal
@@ -298,17 +348,61 @@ class IncompleteGainRow:
     # Missing FX rate date and currency when a foreign purchase or sale lacked a rate (#329).
     fx_missing_date: date | None = None
     fx_missing_currency: str | None = None
+    # The purchase that opened the lot when it isn't `lot_id`, as after an own-account transfer.
+    origin_event_id: int | None = None
+    # Asks for the rupee value the employer used for salary tax, when the cost needs it.
+    employer_value_request: str | None = None
+    # What to import or enter for sales of this share that are known to be missing.
+    missing_sales_request: str | None = None
+    # The share is recorded in a foreign currency.
+    foreign: bool = False
+
+    @property
+    def needs_employer_value(self) -> bool:
+        return self.employer_value_request is not None
+
+    @property
+    def left_by_hand(self) -> bool:
+        """No tax rule is applied to this sale, whatever else is missing."""
+        return any(code in self.reasons for code in _BY_HAND_REASONS)
+
+    @property
+    def incomplete_foreign(self) -> bool:
+        """A foreign sale that would be worked out if nothing were missing."""
+        return self.foreign and not self.left_by_hand
+
+    @property
+    def figures_note(self) -> str | None:
+        """Says which rate is behind the rupee cost, proceeds and gain of a sale left by hand."""
+        if not (self.foreign and self.left_by_hand):
+            return None
+        if self.actual_cost is None and self.sale_consideration is None:
+            return None
+        return TRADE_DAY_FIGURES_NOTE
+
+    @property
+    def edit_event_id(self) -> int | None:
+        """The event to edit to enter what is missing."""
+        if self.missing_sales_request is not None:
+            return None
+        if self.needs_employer_value:
+            return self.origin_event_id
+        return self.order_source_event_id or self.origin_event_id or self.lot_id
 
     @property
     def status(self) -> str:
-        """`needs_earlier_purchase`, `needs_sale_price`, `needs_cost`, `needs_purchase_date`,
-        `needs_cost_and_purchase_date`, `needs_fx_rate`, `nps_tax_unsupported` or
+        """`sale_not_recorded`, `needs_earlier_sales`, `needs_earlier_purchase`,
+        `needs_sale_price`, `needs_cost`, `needs_purchase_date`, `needs_cost_and_purchase_date`, `needs_fx_rate`, `nps_tax_unsupported` or
         `work_this_out_by_hand`."""
         if NPS_TAX_UNSUPPORTED in self.reasons:
             return "nps_tax_unsupported"
+        if SALE_NOT_RECORDED in self.reasons:
+            return "sale_not_recorded"
+        if EARLIER_SALES_MISSING in self.reasons:
+            return "needs_earlier_sales"
         if FX_RATE_MISSING in self.reasons:
             return "needs_fx_rate"
-        if CUSTOM_ASSET_TAX_UNSUPPORTED in self.reasons or LISTING_NOT_KNOWN in self.reasons:
+        if self.left_by_hand:
             return "work_this_out_by_hand"
         if UNMATCHED_DISPOSAL in self.reasons:
             return "needs_earlier_purchase"
@@ -523,6 +617,10 @@ class GainsReport:
     exemption_order_note: str | None = None
     # Sale value, cost, expenses and gain by section and rate, from counted rows.
     section_totals: list[GainSectionTotal] = field(default_factory=list)
+    # Set only for a person with foreign holdings or income in the year. The other method's totals
+    # cover the whole PAN and never enter the estimate.
+    foreign_tax: ForeignTaxStatus | None = None
+    other_method: OtherMethodTotals | None = None
 
     @property
     def ltcg_112a_exemption_left(self) -> Decimal:
@@ -698,7 +796,7 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
         if r.term == "EXEMPT":
             continue
         base = base_note(r)
-        if base:
+        if base and r.foreign is None:
             flagged.append((r, base))
         if (
             r.bonus_stripping_note
@@ -782,6 +880,13 @@ def _estimate_note(rows: list[RealizedGainRow]) -> str | None:
                 f"31-Jan-2018 value no official source settles: {'; '.join(bits)}. Another reading "
                 "could raise tax and lower room."
             )
+    foreign_sales = {r.sell_event_id for r in rows if r.foreign is not None}
+    if foreign_sales:
+        m = len(foreign_sales)
+        parts.append(
+            f"Not verified: the estimated tax counts {m} foreign share sale{'' if m == 1 else 's'} "
+            "as a best effort."
+        )
     if bonus_sales:
         m = len(bonus_sales)
         parts.append(
@@ -1111,6 +1216,8 @@ _COST_SOURCE_ASSUMPTIONS = {
     "user-entered": "The cost was entered by you.",
     "unknown": "The cost is unknown.",
     "nil": "Bonus shares or units have nil cost.",
+    "employer's value": "Cost is the rupee value your employer used for salary tax.",
+    "market value": "Cost is the market value on the vest or purchase date.",
     BONUS_STRIPPING_COST_SOURCE: (
         "The ignored loss on the original sale was added to these bonus units under the "
         "bonus-stripping rule."
@@ -1255,6 +1362,316 @@ def _sgb_missing_dates_for_redemption(inst, m, details) -> bool:
         and m.sell_date >= SGB_REDEMPTION_FROM_2026
         and (details is None or details.issue_date is None or details.maturity_date is None)
     )
+
+
+def _unrecorded_sale_rows(
+    ledger: Ledger, fy: str, pan: str, missing_sales: Iterable[MissingSales]
+) -> list[IncompleteGainRow]:
+    """The year's sales that E*TRADE's Benefit History shows and the ledger doesn't have."""
+    rows: list[IncompleteGainRow] = []
+    for missing in missing_sales:
+        part = missing.between(*fy_bounds(fy))
+        inst = next((ledger.instruments[i] for i in missing.instrument_ids), None)
+        if missing.owner_pan != pan or part is None or inst is None:
+            continue
+        acc = ledger.accounts[missing.plan_account_id]
+        sales: list[tuple[date, Decimal | None, MissingSales, str]] = [
+            (
+                day,
+                units,
+                replace(part, listed=((day, units),), unlisted=(), unread=(), unknown=()),
+                "E*TRADE's Benefit History lists this sale, but it is not recorded.",
+            )
+            for day, units in part.listed
+        ]
+        if part.first_unlisted is not None:
+            sales.append(
+                (
+                    part.first_unlisted,
+                    part.unlisted_units,
+                    replace(part, listed=()),
+                    "Shares may have left the plan without a record. The date shown is the first "
+                    "vest or purchase in the year that they can be from.",
+                )
+            )
+        for day, units, sale, note in sales:
+            request = " ".join(sale.requests())
+            ids = ("foreign_sale_rate",)
+            rows.append(
+                IncompleteGainRow(
+                    # No event stands behind it; a negative id keeps each one apart.
+                    sell_event_id=-1 - len(rows),
+                    lot_id=None,
+                    account_id=acc.id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=inst.id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=scheme_class_on(ledger, inst.id, day).basis,
+                    basis_source=SOURCE_KIND,
+                    acq_date=None,
+                    sell_date=day,
+                    holding_days=None,
+                    units=units,
+                    actual_cost=None,
+                    sale_consideration=None,
+                    transfer_expenses=ZERO,
+                    stt=ZERO,
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(SALE_NOT_RECORDED,),
+                    note=f"{note} {request}",
+                    rule_ids=ids,
+                    cost_source="unknown",
+                    assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
+                    rule_evidence="unverified",
+                    missing_sales_request=request,
+                    foreign=foreign_sale_by_hand(ledger, inst, pan=pan, fy=fy, sell_date=day)
+                    is None,
+                )
+            )
+    return rows
+
+
+def _foreign_share_rows(
+    ledger: Ledger, fy: str, pan: str, as_of: date | None
+) -> tuple[list[RealizedGainRow], list[IncompleteGainRow]]:
+    """The person's foreign company-share sales in the year, converted at month-end rates."""
+    # See docs/tax-rules.md#foreign-shares-and-dividends
+    fy_start, fy_end = fy_bounds(fy)
+    tax_ledger = tax_basis_ledger(ledger)
+    rep = tax_basis_replay(ledger, as_of)
+    events_by_id = {ev.id: ev for ev in tax_ledger.events}
+    order_sale_ids = {m.sell_event_id for m in rep.closed_matches if m.order_uncertain}
+    missing_sales = missing_reported_sales(ledger)
+    doubts = holdings_in_doubt(ledger, rep, missing_sales)
+    rows: list[RealizedGainRow] = []
+    incomplete = _unrecorded_sale_rows(ledger, fy, pan, missing_sales)
+    for m in rep.closed_matches:
+        inst = ledger.instruments[m.instrument_id]
+        if m.owner_pan != pan or not fy_start <= m.sell_date <= fy_end:
+            continue
+        if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
+            continue
+        if foreign_sale_by_hand(ledger, inst, pan=pan, fy=fy, sell_date=m.sell_date) is not None:
+            continue
+        acc = ledger.accounts[m.account_id]
+        cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
+        missing_first = missing_before(m, doubts, events_by_id)
+        if missing_first is not None:
+            request = " ".join(missing_first.requests())
+            ids = ("foreign_sale_rate",)
+            short = isinstance(missing_first, ShortSale)
+            # The purchase FIFO gave this sale is probably not the one sold, so its date, cost and
+            # what it lacks are not shown.
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=acc.id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=inst.id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=cls.basis,
+                    basis_source=SOURCE_KIND,
+                    acq_date=None,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=None,
+                    sale_consideration=to_paisa(m.sale_amount) if m.sale_price_known else None,
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=ZERO,
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=(UNMATCHED_DISPOSAL if short else EARLIER_SALES_MISSING,),
+                    note="It isn't known which shares were sold, because "
+                    + (
+                        "an earlier sale didn't find all its shares and may have sold these. "
+                        if short
+                        else "earlier sales or tax sales on a vest may not be recorded. "
+                    )
+                    + request,
+                    rule_ids=ids,
+                    cost_source="unknown",
+                    assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
+                    rule_evidence="unverified",
+                    missing_sales_request=request,
+                    foreign=True,
+                )
+            )
+            continue
+        origin = _origin_event(m, events_by_id)
+        employee_cost = origin.employee_cost if origin is not None else None
+        rule_ids = ["foreign_sale_rate"]
+        if employee_cost == EMPLOYEE_COST_EMPLOYER_VALUE:
+            cost_source = "employer's value"
+            rule_ids.append("employee_share_cost")
+        elif employee_cost is not None:
+            cost_source = "market value"
+            rule_ids.append("employee_share_cost_month_end")
+        else:
+            cost_source = _cost_source_for_match(m, event=origin)
+            rule_ids.append("foreign_cost_rate")
+        rule_ids.extend(_transfer_rule_ids(m))
+        if m.sell_event_id in order_sale_ids:
+            rule_ids.append("holding_undated_units")
+        if (
+            m.bonus_stripping_note
+            or m.bonus_stripping_loss_ignored > ZERO
+            or m.bonus_stripping_adjustment > ZERO
+            or m.bonus_stripping_unallocated_loss > ZERO
+        ):
+            rule_ids.append("bonus_stripping")
+        same_day = is_same_day_market_buy(m, origin)
+        if same_day:
+            rule_ids.append("foreign_same_day")
+        actual_cost = m.cost_amount + m.allocated_acq_fees
+        # The employer's rupee value needs no rate, so it is asked for before a purchase rate.
+        value_or_rate = employee_cost == EMPLOYEE_COST_MONTH_END and m.cost_fx_missing_date is not None
+        cost_fx_missing = None if value_or_rate else m.cost_fx_missing_date
+        fx_missing = min(
+            (d for d in (cost_fx_missing, m.sale_fx_missing_date) if d is not None),
+            default=None,
+        )
+        value_request = (
+            employer_value_request(inst.currency, m.cost_fx_missing_date if value_or_rate else None)
+            if value_or_rate or employee_cost == EMPLOYEE_COST_UNKNOWN
+            else None
+        )
+        reasons = tuple(
+            code
+            for code, missing in (
+                (FX_RATE_MISSING, fx_missing is not None),
+                (SALE_PRICE_UNKNOWN, not m.sale_price_known and m.sale_fx_missing_date is None),
+                (COST_UNKNOWN, not m.cost_known and cost_fx_missing is None),
+                (PURCHASE_DATE_UNKNOWN, not m.acquired_known),
+            )
+            if missing
+        )
+        if reasons:
+            ids = tuple(dict.fromkeys(rule_ids))
+            incomplete.append(
+                IncompleteGainRow(
+                    sell_event_id=m.sell_event_id,
+                    lot_id=m.lot_id,
+                    account_id=acc.id,
+                    account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                    instrument_id=inst.id,
+                    instrument_name=inst.name,
+                    isin=inst.isin,
+                    kind=inst.kind,
+                    scheme_basis=cls.basis,
+                    basis_source=SOURCE_KIND,
+                    acq_date=m.acq_date if m.acquired_known else None,
+                    sell_date=m.sell_date,
+                    holding_days=None,
+                    units=m.units,
+                    actual_cost=to_paisa(actual_cost) if m.cost_known else None,
+                    sale_consideration=to_paisa(m.sale_amount) if m.sale_price_known else None,
+                    transfer_expenses=to_paisa(m.allocated_sell_fees),
+                    stt=ZERO,
+                    term=None,
+                    section=None,
+                    possibly_112a=False,
+                    reasons=reasons,
+                    note=_join_notes(value_request, m.quality_note, m.bonus_stripping_note),
+                    bonus_stripping_note=m.bonus_stripping_note,
+                    split_date=m.split_date,
+                    rule_ids=ids,
+                    cost_source=cost_source if m.cost_known else "unknown",
+                    assumptions=_assumptions_for(ids, None, (_LEFT_OUT_ASSUMPTION,)),
+                    rule_evidence="unverified",
+                    order_uncertain=m.order_uncertain,
+                    order_source_event_id=m.order_source_event_id,
+                    fx_missing_date=fx_missing,
+                    fx_missing_currency=inst.currency if fx_missing is not None else None,
+                    origin_event_id=origin.id if origin is not None else None,
+                    employer_value_request=value_request,
+                    foreign=True,
+                )
+            )
+            continue
+
+        sale_q = to_paisa(m.sale_amount)
+        fees_q = to_paisa(m.allocated_sell_fees)
+        cost_q = to_paisa(actual_cost)
+        gain = ZERO if m.bonus_stripping_loss_ignored > ZERO else sale_q - fees_q - cost_q
+        decision = classify_foreign_share(
+            acq_date=m.acq_date,
+            sell_date=m.sell_date,
+            gain=sale_q - fees_q - cost_q > ZERO,
+            split_date=m.split_date,
+        )
+        same_day_loss = same_day and gain < ZERO
+        sale = events_by_id[m.sell_event_id]
+        detail = foreign_gain_detail(
+            m, currency=inst.currency, origin=origin, sale=sale
+        )
+        ids = tuple(dict.fromkeys((*decision.rule_ids, *rule_ids)))
+        rows.append(
+            RealizedGainRow(
+                sell_event_id=m.sell_event_id,
+                lot_id=m.lot_id,
+                account_id=m.account_id,
+                account_label=format_account_label(acc.institution, acc.external_id, acc.kind),
+                instrument_id=m.instrument_id,
+                instrument_name=inst.name,
+                isin=inst.isin,
+                kind=inst.kind,
+                scheme_basis=cls.basis,
+                basis_source=SOURCE_KIND,
+                split_date=m.split_date,
+                acq_date=m.acq_date,
+                sell_date=m.sell_date,
+                holding_days=decision.holding_days,
+                holding_from=decision.holding_from,
+                units=m.units,
+                actual_cost=cost_q,
+                fmv_2018_total=None,
+                grandfathered=False,
+                cost_of_acquisition=cost_q,
+                sale_consideration=sale_q,
+                transfer_expenses=fees_q,
+                stt=ZERO,
+                gain=gain,
+                term=decision.term,
+                section=decision.section,
+                tax_rate_pct=decision.rate_pct,
+                rule_version=decision.rule_version,
+                rule_ids=ids,
+                section_label=section_label(decision.section, fy),
+                cost_source=cost_source,
+                assumptions=_assumptions_for(
+                    ids,
+                    cost_source,
+                    (ETRADE_LOTS_ASSUMPTION,) if sale.source_kind == "etrade_gl" else (),
+                ),
+                # Also for an employer's value, whose own rule is verified: the whole result is a
+                # best effort.
+                rule_evidence="unverified",
+                loss_not_set_off=same_day_loss,
+                rule_note=_join_notes(
+                    cost_note(employee_cost or COST_AT_MARKET_RATE),
+                    decision.not_verified_note,
+                    (SAME_DAY_LOSS_NOTE if same_day_loss else SAME_DAY_NOTE) if same_day else None,
+                    m.bonus_stripping_note,
+                ),
+                bonus_stripping_loss_ignored=to_paisa(m.bonus_stripping_loss_ignored),
+                bonus_stripping_cost_adjustment=to_paisa(m.bonus_stripping_adjustment),
+                bonus_stripping_unallocated_loss=to_paisa(m.bonus_stripping_unallocated_loss),
+                bonus_stripping_note=m.bonus_stripping_note,
+                bonus_stripping_pending=m.bonus_stripping_pending,
+                bonus_stripping_credit_date=m.bonus_stripping_credit_date,
+                foreign=detail,
+            )
+        )
+    return rows, incomplete
 
 
 def realized_gains(
@@ -1471,6 +1888,28 @@ def realized_gains(
                 unsupported_note=NPS_TAX_NOTE,
             )
         )
+
+    def foreign_by_hand(inst, sell_date: date) -> tuple[str, str, str] | None:
+        # A harvesting trial never suggests a foreign share, so it leaves them all by hand.
+        if _rows_only or not is_foreign_currency(inst):
+            return None
+        return foreign_sale_by_hand(ledger, inst, pan=pan, fy=fy, sell_date=sell_date)
+
+    def stays_by_hand(by_hand: tuple[str, str, str] | None) -> bool:
+        """No answer or figure would let the app work this foreign sale out."""
+        return (
+            by_hand is not None
+            and by_hand[0] == CUSTOM_ASSET_TAX_UNSUPPORTED
+            and by_hand[2] == FOREIGN_BY_HAND_RULE_ID
+        )
+
+    def worked_out_as_foreign(inst, sell_date: date) -> bool:
+        return (
+            not _rows_only
+            and is_foreign_currency(inst)
+            and foreign_by_hand(inst, sell_date) is None
+        )
+
     def _incomplete_row(
         *,
         sell_event_id: int,
@@ -1495,6 +1934,7 @@ def realized_gains(
             basis_source=cls.source,
             sell_date=sell_date,
             units=units,
+            foreign=is_foreign_currency(inst),
             **kwargs,
         )
 
@@ -1510,10 +1950,13 @@ def realized_gains(
             continue
         if m.sell_event_type in ("TRANSFER_OUT", "SWITCH_OUT_MERGER") and m.sale_price_known:
             continue
+        if worked_out_as_foreign(inst, m.sell_date):
+            continue
         acc = ledger.accounts[m.account_id]
         cls = scheme_class_on(ledger, m.instrument_id, m.sell_date)
         basis = cls.basis
-        manual_reason = instrument_manual_tax_reason(inst)
+        by_hand = foreign_by_hand(inst, m.sell_date)
+        manual_reason = by_hand[0] if by_hand else instrument_manual_tax_reason(inst)
         if manual_reason is not None:
             # The app has no checked tax rule for custom assets, bonds, non-Indian/unlisted shares,
             # or shares whose Indian listing is not yet known: list the sale with what is known,
@@ -1536,13 +1979,23 @@ def realized_gains(
                 )
                 if d is not None
             ]
-            row_fx_missing = min(fx_missing_dates) if fx_missing_dates else None
+            # Entering a rate would not change a foreign sale that stays by hand.
+            row_fx_missing = (
+                min(fx_missing_dates) if fx_missing_dates and not stays_by_hand(by_hand) else None
+            )
             row_reasons: tuple[str, ...] = (
                 (FX_RATE_MISSING, manual_reason)
                 if row_fx_missing is not None
                 else (manual_reason,)
             )
-            if manual_reason == LISTING_NOT_KNOWN:
+            if by_hand is not None:
+                custom_note = by_hand[1]
+                manual_rule_ids = (by_hand[2],)
+                manual_possibly_112a = False
+                manual_assumptions = (
+                    "The sale is left out of every total and the estimated tax.",
+                )
+            elif manual_reason == LISTING_NOT_KNOWN:
                 custom_note = (
                     "Listing not known — answer whether this share or ETF is listed in India, "
                     "or work this sale out by hand."
@@ -2074,9 +2527,27 @@ def realized_gains(
             )
         )
 
+    unmatched = rep.unmatched_disposals
+    if ledger.has_foreign_currency and not _rows_only:
+        foreign_rows, foreign_incomplete = _foreign_share_rows(ledger, fy, pan, rep.as_of)
+        rows.extend(foreign_rows)
+        incomplete.extend(foreign_incomplete)
+        unmatched = [
+            *(
+                ud
+                for ud in rep.unmatched_disposals
+                if not worked_out_as_foreign(ledger.instruments[ud.instrument_id], ud.date)
+            ),
+            *(
+                ud
+                for ud in tax_basis_replay(ledger, rep.as_of).unmatched_disposals
+                if worked_out_as_foreign(ledger.instruments[ud.instrument_id], ud.date)
+            ),
+        ]
+
     # Taxable disposals with no matching purchase on or before their date (issue #15): list the
     # unmatched units as incomplete, never invent a cost or count them as a zero-cost sale.
-    for ud in rep.unmatched_disposals:
+    for ud in unmatched:
         if not ud.taxable:
             continue
         acc = ledger.accounts.get(ud.account_id)
@@ -2089,12 +2560,25 @@ def realized_gains(
             continue
         ud_class = scheme_class_on(ledger, ud.instrument_id, ud.date)
         basis = ud_class.basis
-        manual_reason = instrument_manual_tax_reason(inst)
+        by_hand = foreign_by_hand(inst, ud.date)
+        manual_reason = (
+            None
+            if worked_out_as_foreign(inst, ud.date)
+            else by_hand[0] if by_hand else instrument_manual_tax_reason(inst)
+        )
         if manual_reason is not None:
             custom_sale = to_paisa(ud.sale_amount) if ud.sale_price_known else None
             custom_fees = to_paisa(ud.sell_fees) if ud.sale_price_known else ZERO
             custom_stt = to_paisa(ud.stt) if ud.sale_price_known else ZERO
-            if manual_reason == LISTING_NOT_KNOWN:
+            if by_hand is not None:
+                custom_note = by_hand[1]
+                manual_rule_ids = (by_hand[2],)
+                manual_possibly_112a = False
+                manual_assumptions = (
+                    custom_note,
+                    "The sale is left out of every total and the estimated tax.",
+                )
+            elif manual_reason == LISTING_NOT_KNOWN:
                 custom_note = (
                     "Listing not known — answer whether this share or ETF is listed in India, "
                     "or work this sale out by hand."
@@ -2115,15 +2599,16 @@ def realized_gains(
                     custom_note,
                     "The sale is left out of every total, the estimated tax and Schedule 112A.",
                 )
-            ud_fx_missing = getattr(ud, "sale_fx_missing_date", None)
+            by_hand_only = stays_by_hand(by_hand)
+            ud_fx_missing = None if by_hand_only else getattr(ud, "sale_fx_missing_date", None)
             ud_reason_list: list[str] = []
-            if ud.unmatched_reason is not None:
+            if ud.unmatched_reason is not None and not by_hand_only:
                 ud_reason_list.append(UNMATCHED_DISPOSAL)
             if ud_fx_missing is not None:
                 ud_reason_list.append(FX_RATE_MISSING)
             ud_reason_list.append(manual_reason)
             ud_reasons: tuple[str, ...] = tuple(ud_reason_list)
-            if ud.unmatched_reason is not None:
+            if ud.unmatched_reason is not None and not by_hand_only:
                 from chavanni.core.rsu import unmatched_cause_note
 
                 linked_note = unmatched_cause_note(ud.unmatched_reason)
@@ -2198,7 +2683,7 @@ def realized_gains(
                 stt=stt,
                 term=None,
                 section=None,
-                possibly_112a=basis == "equity_oriented",
+                possibly_112a=basis == "equity_oriented" and not is_foreign_currency(inst),
                 reasons=tuple(reasons),
                 note=ud_note,
                 cost_source="unknown",
@@ -2325,6 +2810,8 @@ def realized_gains(
         exemption_order_rule_evidence=rule_evidence_for(exemption_order_ids),
         exemption_order_note=exemption_order_note,
         section_totals=_section_totals_by_rate(rows, fy),
+        foreign_tax=foreign_tax_status(ledger, fy, pan, rep),
+        other_method=other_method_totals(rows, incomplete),
     )
 
 
@@ -2332,12 +2819,15 @@ _GUESSED_STATUS = " - tax class guessed, not verified"
 
 _STATUS_LABELS = {
     "needs_earlier_purchase": "Needs earlier purchase",
+    "needs_earlier_sales": "Needs earlier sales",
+    "sale_not_recorded": "Sale not recorded",
     "needs_sale_price": "Needs sale price",
     "needs_cost": "Needs cost",
     "needs_purchase_date": "Needs purchase date",
     "needs_cost_and_purchase_date": "Needs cost and purchase date",
     "needs_sgb_details": "Needs SGB details",
     "needs_sgb_details_and_cost": "Needs cost and SGB details",
+    "needs_fx_rate": "Needs exchange rate",
     "work_this_out_by_hand": "Work this out by hand",
 }
 
@@ -3943,6 +4433,12 @@ def tax_harvesting(
                     key,
                     LISTING_NOT_KNOWN,
                     "Listing not known — answer whether this share or ETF is listed in India.",
+                )
+            elif is_foreign_currency(inst):
+                add_reason(
+                    key,
+                    "foreign_share_left_out",
+                    "Foreign holdings are left out of harvesting suggestions.",
                 )
             else:
                 add_reason(

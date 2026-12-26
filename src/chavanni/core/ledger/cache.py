@@ -15,7 +15,7 @@ Tables whose content can change a cached ledger result (all read by `load_ledger
 `pans`, `accounts`, `account_links`, `instruments`, `ledger_events`, `corporate_actions`,
 `prices`, `scheme_classification`, `nav_2018_01_31`, `statement_snapshots`, `import_files`,
 `import_file_coverage`, `skipped_conflicts`, `mf_portfolio_holdings`, `statement_account_lists`,
-`instrument_links`.
+`instrument_links`, and `import_commits` for the sales E*TRADE's Benefit History lists.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from chavanni.core.ledger.models import (
     ReplayResult,
     normalize_currency,
 )
+from chavanni.core.ledger.reported_sales import ETRADE_BENEFIT_HISTORY_SQL
 from chavanni.core.ledger.scope import instruments_that_matter
 
 _MAX_ENTRIES = 8
@@ -65,8 +66,8 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
     label, status or metadata is detected. For instrument-keyed tables only the rows load_ledger
     can read are hashed: a price for an unheld instrument cannot change a cached figure, and
     keeping it out lets a large legacy database's unheld prices be skipped cheaply.
-    FX rates are hashed only for foreign currencies actually in use, so rupee-only ledgers pay
-    nothing.
+    FX rates are hashed only for foreign currencies actually in use, and tax residency answers
+    only when there is one, so rupee-only ledgers pay nothing.
     """
     matter = instruments_that_matter(conn)
     loaded = sorted(matter.loaded)
@@ -102,6 +103,11 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
         (),
     )
     _hash_query(h, conn, "import_files", 'SELECT * FROM "import_files" ORDER BY rowid', ())
+    _hash_query(
+        h, conn, "import_commits",
+        f"SELECT ic.seq, ic.content_sha {ETRADE_BENEFIT_HISTORY_SQL} ORDER BY ic.seq",
+        (),
+    )
     _hash_with_currency(
         "instruments",
         f'SELECT * FROM "instruments" WHERE id IN {loaded_in} ORDER BY rowid',
@@ -161,6 +167,9 @@ def _fingerprint_and_foreign(conn: sqlite3.Connection) -> tuple[bytes, bool]:
             "fx_rates",
             f'SELECT * FROM "fx_rates" WHERE base IN ({marks}) ORDER BY rowid',
             tuple(sorted_bases),
+        )
+        _hash_query(
+            h, conn, "tax_residency", 'SELECT * FROM "tax_residency" ORDER BY pan, fy', ()
         )
     return h.digest(), bool(foreign_bases)
 

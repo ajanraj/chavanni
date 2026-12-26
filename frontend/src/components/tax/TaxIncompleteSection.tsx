@@ -1,9 +1,11 @@
 import React, { useContext } from "react";
 import type { components } from "../../api/schema";
 import { CostEntryForm } from "../holdings/CostEntryForm";
+import { LongText } from "../common/LongText";
 import { QualityBadge, QualityUiContext } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { Badge, Button, Card } from "../ui";
+import { EmployerValueForm } from "./ForeignTax";
 import { RuleDetails } from "./RuleDetails";
 import type { EventEditPayload } from "../../lib/eventEdit";
 import { formatUnits } from "../../lib/units";
@@ -40,10 +42,11 @@ export const TaxIncompleteSection: React.FC<{
               const open = costEntryKey === key && !!r.lot_event;
               const sgbProblem = (r.quality_reasons ?? []).includes("sgb_maturity_unknown");
               const needsCost =
-                r.status === "needs_cost" ||
+                !r.needs_employer_value &&
+                (r.status === "needs_cost" ||
                 r.status === "needs_purchase_date" ||
                 r.status === "needs_cost_and_purchase_date" ||
-                r.status === "needs_sgb_details_and_cost";
+                r.status === "needs_sgb_details_and_cost");
               return (
                 <li key={key} className="p-3 space-y-2">
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -56,7 +59,7 @@ export const TaxIncompleteSection: React.FC<{
 
                     </div>
                     <div className="text-base tabular-nums text-right">
-                      <div>{formatUnits(r.units, 3)} units</div>
+                      <div>{r.units == null ? "—" : formatUnits(r.units, 3)} units</div>
                       <div className="text-ink-muted">
                         Proceeds{" "}
                         {r.sale_consideration == null ? (
@@ -95,8 +98,19 @@ export const TaxIncompleteSection: React.FC<{
                     />
                     {r.status === "needs_earlier_purchase" ? (
                       <span className="text-sm text-ink-muted max-w-[14rem]">
-                        Import the earlier statement or add the purchase in Holdings
+                        {/* A matched purchase means that an earlier sale is short, not this one. */}
+                        {r.lot_id == null
+                          ? "Import the earlier statement or add the purchase in Holdings"
+                          : "Correct the earlier sale or its vests in Holdings"}
                       </span>
+                    ) : r.status === "needs_earlier_sales" || r.status === "sale_not_recorded" ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => qualityUi.navigate?.("/inbox?tab=upload")}
+                      >
+                        Open Inbox
+                      </Button>
                     ) : r.status === "needs_sale_price" && !sgbProblem ? (
                       <span className="text-sm text-ink-muted max-w-[14rem]">
                         Import your broker&apos;s tradebook for the price
@@ -122,7 +136,17 @@ export const TaxIncompleteSection: React.FC<{
                             Enter cost &amp; date
                           </Button>
                         )}
-                        {!sgbProblem && !needsCost && r.status !== "work_this_out_by_hand" && r.lot_event && (
+                        {r.needs_employer_value && r.lot_event && (
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => setCostEntryKey(open ? null : key)}
+                            aria-expanded={open}
+                          >
+                            Enter employer value
+                          </Button>
+                        )}
+                        {!sgbProblem && !needsCost && !r.needs_employer_value && r.status !== "work_this_out_by_hand" && r.lot_event && (
                           <span className="text-sm text-ink-muted">Check this row</span>
                         )}
                         {!sgbProblem &&
@@ -137,9 +161,19 @@ export const TaxIncompleteSection: React.FC<{
                     )}
                   </div>
                   {r.quality_note && (
-                    <p className="text-sm leading-snug text-ink">{plainTaxNote(r.quality_note)}</p>
+                    <LongText className="text-sm leading-snug text-ink" text={plainTaxNote(r.quality_note)} />
                   )}
-                  {open && r.lot_event && (
+                  {r.figures_note && (
+                    <p className="text-sm leading-snug text-ink-muted">{r.figures_note}</p>
+                  )}
+                  {open && r.lot_event && r.needs_employer_value && (
+                    <EmployerValueForm
+                      event={r.lot_event}
+                      onSubmit={onEditEvent}
+                      onCancel={() => setCostEntryKey(null)}
+                    />
+                  )}
+                  {open && r.lot_event && !r.needs_employer_value && (
                     <CostEntryForm
                       event={r.lot_event}
                       busy={costEntryBusy}

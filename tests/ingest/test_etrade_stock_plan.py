@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
+import sqlite3
 import zipfile
 from collections import defaultdict
+from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -16,8 +19,9 @@ from fastapi.testclient import TestClient
 
 from chavanni.cli.main import main as cli_main
 from chavanni.core.analytics.data_health import build_data_health
+from chavanni.core.analytics.income import compute_income
 from chavanni.core.config import Config
-from chavanni.core.db.connect import connect_rw
+from chavanni.core.db.connect import connect_rw, write_tx
 from chavanni.core.db.migrate import migrate
 from chavanni.core.ingest.file_guidance import UnknownFileError
 from chavanni.core.ingest.models import (
@@ -28,14 +32,24 @@ from chavanni.core.ingest.models import (
 from chavanni.core.ingest.parsers import detect, parse
 from chavanni.core.ingest.pipeline import (
     commit_import,
+    commit_reread_import,
     preview_import,
     reread_import_preview,
     reverse_import,
 )
+from chavanni.core.ingest.pipeline.undo import commit_checksum, content_checksum
+from chavanni.core.ledger.cache import LedgerCache
 from chavanni.core.ledger.engine import compute_holdings, load_ledger, replay_lots
-from chavanni.core.ledger.mutations import insert_manual_event
+from chavanni.core.ledger.models import Ledger
+from chavanni.core.ledger.mutations import delete_events, edit_event, insert_manual_event
+from chavanni.core.ledger.reported_sales import UnlistedShares, missing_reported_sales
 from chavanni.core.ledger_export import export_ledger_archive
+from chavanni.core.pans import pan_ids
 from chavanni.core.rsu import new_manual_rsu_vest_key
+from chavanni.core.tax.gains import GainsReport, realized_gains
+from chavanni.core.tax.pack import TaxPackResult, build_tax_pack
+from chavanni.core.tax.residency import set_tax_residency
+from chavanni.mcp.server import restrict_ledger
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
 
@@ -75,7 +89,7 @@ def make_benefit_history_xlsx(
     else:
         rs_headers = [
             "Record Type", "Symbol", "Grant Date", "Grant Number", "Granted Qty.",
-            "Withheld Qty.", "Vested Qty.", "Sellable Qty.", "Unvested Qty.",
+            "Withheld Qty.", "Vested Qty.", "Sellable Qty.", "Blocked Qty.", "Unvested Qty.",
             "Grant Type", "Date", "Event Type", "Qty. or Amount",
             "Vest Period", "Vest Date", "Granted Qty.", "Vested Qty.",
             "Released Qty", "Released Amount", "Sellable Qty.", "Total Taxes Paid",
@@ -128,6 +142,7 @@ def make_benefit_history_xlsx(
                 row.get("withheld_qty"),
                 row.get("grant_vested_qty"),
                 row.get("grant_sellable_qty"),
+                row.get("grant_blocked_qty"),
                 row.get("unvested_qty"),
                 row.get("grant_type"),
                 row.get("event_date"),
@@ -154,7 +169,7 @@ def make_benefit_history_xlsx(
         ws_espp.append(
             [
                 "Record Type", "Symbol", "Purchase Date", "Purchase Price", "Purchased Qty.",
-                "Tax Collection Shares", "Net Shares", "Sellable Qty.", "Discount Percent",
+                "Tax Collection Shares", "Net Shares", "Sellable Qty.", "Blocked Qty.", "Discount Percent",
                 "Grant Date", qual_hdr, "Grant Date FMV", "Purchase Date FMV",
                 "Date", "Event Type", "Qty",
             ]
@@ -170,6 +185,7 @@ def make_benefit_history_xlsx(
                     row.get("tax_collection_shares"),
                     row.get("net_shares"),
                     row.get("sellable_qty"),
+                    row.get("blocked_qty"),
                     row.get("discount_pct"),
                     row.get("grant_date"),
                     row.get("qualified_plan"),
@@ -707,7 +723,7 @@ def test_manual_vest_conflicts_with_etrade_import_and_data_health_reminders(tmp_
     """Pins Opus B5 (manual vest conflict), B6 & Astra #3 (Data Health reminders, re-read, archive)."""
     bh = make_benefit_history_xlsx(
         rs_rows=[
-            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-10", "granted_qty": 20},
+            {"record_type": "Grant", "symbol": "ACME", "grant_number": "GR-10", "granted_qty": 20, "grant_sellable_qty": 15},
             {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-10", "event_date": "05/15/2025", "event_type": "Shares released", "event_qty": 20},
             {"record_type": "Event", "symbol": "ACME", "grant_number": "GR-10", "event_date": "08/10/2025", "event_type": "Shares sold", "event_qty": 5},
             {"record_type": "Vest Schedule", "symbol": "ACME", "grant_number": "GR-10", "vest_period": "1", "vest_date": "05/15/2025", "released_qty": 20, "released_amount": 0, "total_taxes_paid": 0},
@@ -1334,3 +1350,859 @@ def test_multi_owner_usd_isin_link_memory_and_shared_employer(tmp_path: Path) ->
         assert a_holdings2[0].units == Decimal("8")
     finally:
         conn.close()
+
+
+def _grant_rows(
+    vests: list[tuple[str, float, int]],
+    sales: list[tuple[str, int]],
+    *,
+    grant: str = "GR-1",
+    held: float | str | None = "the rest",
+    blocked: int | None = None,
+    taxed: bool = False,
+    released: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """One grant's rows. `released` gives the shares received when they aren't the gross vest."""
+    if held == "the rest":
+        gone = sum(qty for _day, qty in sales)
+        held = sum((released or {}).get(day, qty) for day, qty, _value in vests) - gone
+    base = {"symbol": "ACME", "grant_number": grant}
+    rows: list[dict[str, Any]] = [
+        {**base, "record_type": "Grant", "granted_qty": 1000, "grant_sellable_qty": held, "grant_blocked_qty": blocked}
+    ]
+    for day, qty, _value in vests:
+        rows.append(
+            {
+                **base,
+                "record_type": "Event",
+                "event_date": day,
+                "event_type": "Shares released",
+                "event_qty": (released or {}).get(day, qty),
+            }
+        )
+    for day, qty in sales:
+        rows.append(
+            {
+                **base,
+                "record_type": "Event",
+                "event_date": day,
+                "event_type": "Shares sold",
+                "event_qty": qty,
+            }
+        )
+    for n, (day, qty, value) in enumerate(vests, start=1):
+        tax = qty * value * 0.35 if taxed else 0
+        rows.append(
+            {
+                **base,
+                "record_type": "Vest Schedule",
+                "vest_period": str(n),
+                "vest_date": day,
+                "released_qty": qty,
+                "released_amount": 0,
+                "total_taxes_paid": tax,
+            }
+        )
+        rows.append(
+            {
+                **base,
+                "record_type": "Tax Withholding",
+                "vest_period": str(n),
+                "tax_description": "Fed",
+                "taxable_gain": qty * value,
+                "effective_tax_rate": "35%" if taxed else "0%",
+                "withholding_amount": tax,
+            }
+        )
+    return rows
+
+
+class _StockPlan:
+    """One person's E*TRADE files, read from synthetic workbooks, with the tax figures they give."""
+
+    confirmations = {"broker:E*TRADE:STOCK-PLAN": PAN_A}
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.cfg, self.conn = _fresh_db(tmp_path)
+        # The bundled rates start in 2020.
+        with write_tx(self.conn):
+            self.conn.executemany(
+                "INSERT INTO fx_rates (base, quote, as_of, source, rate) VALUES ('USD', 'INR', ?, 'manual', ?)",
+                [("2018-04-30", "66.00"), ("2019-05-31", "69.00")],
+            )
+
+    def benefit_history(
+        self, vests: list[tuple[str, float, int]], sales: list[tuple[str, int]], **grant: Any
+    ) -> int:
+        return self.import_grants(_grant_rows(vests, sales, **grant))
+
+    def import_grants(
+        self, *grants: list[dict[str, Any]], espp: list[dict[str, Any]] | None = None
+    ) -> int:
+        rows = [row for grant in grants for row in grant]
+        return self._import(
+            make_benefit_history_xlsx(rs_rows=rows, espp_rows=espp), "BenefitHistory.xlsx"
+        )
+
+    def gains_and_losses(self, *sales: tuple[str, int]) -> int:
+        rows = [
+            {"symbol": "ACME", "plan_type": "RS", "qty": qty, "date_sold": day, "proceeds_per_share": 120, "total_proceeds": qty * 120, "order_number": f"ORD-{day}"}
+            for day, qty in sales
+        ]
+        return self._import(make_gl_expanded_xlsx(rows), f"G&L_{sales[0][0][-4:]}.xlsx")
+
+    def _import(self, content: bytes, name: str) -> int:
+        prev = preview_import(self.conn, content, name, pan_confirmations=self.confirmations)
+        done = commit_import(self.conn, self.cfg, prev, content, pan_confirmations=self.confirmations)
+        set_tax_residency(self.conn, PAN_A, "2025-26", True)
+        return done.import_file_id
+
+    def ledger(self) -> Ledger:
+        return load_ledger(self.conn, as_of=date(2026, 12, 20))
+
+    def gains(self, fy: str = "2025-26") -> GainsReport:
+        return realized_gains(self.ledger(), fy, PAN_A)
+
+    def pack(self, fy: str = "2025-26") -> TaxPackResult:
+        ledger = self.ledger()
+        return build_tax_pack(
+            ledger=ledger,
+            gains=realized_gains(ledger, fy, PAN_A),
+            income=compute_income(ledger, fy, pan=PAN_A),
+        )
+
+    def reminder(self, pan: str | None = None) -> str | None:
+        """The years Quality asks a Gains & Losses file for."""
+        items = build_data_health(self.ledger(), self.conn, self.cfg, pan=pan)["items"]
+        found = [it["detail"] for it in items if it["code"] == "etrade_missing_gl"]
+        assert len(found) <= 1
+        return found[0].removeprefix("Missing G&L_Expanded.xlsx for ") if found else None
+
+    def account(self) -> int:
+        return int(self.conn.execute("SELECT id FROM accounts WHERE institution = 'E*TRADE'").fetchone()[0])
+
+    def share_id(self) -> int:
+        return int(self.conn.execute("SELECT id FROM instruments WHERE ticker = 'ACME'").fetchone()[0])
+
+    def other_account(self, name: str) -> int:
+        with write_tx(self.conn):
+            return int(
+                self.conn.execute(
+                    "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                    " VALUES ('broker', ?, ?, ?, '2020-01-01')",
+                    (name, name, PAN_A),
+                ).lastrowid
+            )
+
+    def vest(self, day: str) -> sqlite3.Row:
+        return self.conn.execute(
+            "SELECT id, detail FROM ledger_events WHERE event_type = 'RSU_VEST' AND trade_date = ?",
+            (day,),
+        ).fetchone()
+
+    def by_hand(
+        self,
+        event_type: str,
+        day: date,
+        qty: str,
+        *,
+        account: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        price = Decimal("120")
+        insert_manual_event(
+            self.conn,
+            account_id=account or self.account(),
+            instrument_id=self.share_id(),
+            event_type=event_type,
+            trade_date=day,
+            quantity=Decimal(qty),
+            price=price,
+            amount=price * Decimal(qty),
+            fees=Decimal("0"),
+            now="2026-12-20T10:00:00+05:30",
+            currency="USD",
+            detail=detail,
+        )
+        self.conn.commit()
+
+
+@pytest.fixture
+def plan(tmp_path: Path) -> Iterator[_StockPlan]:
+    p = _StockPlan(tmp_path)
+    yield p
+    p.conn.close()
+
+
+# 100 shares vested in 2018 and were sold in 2019; 100 more vested in 2021 and were sold in 2025.
+VESTS = [("05/15/2018", 100, 50), ("05/17/2021", 100, 80)]
+SALE_2019, SALE_2025 = ("06/20/2019", 100), ("08/11/2025", 100)
+SOLD_2025 = date(2025, 8, 11)
+
+
+def test_sale_is_left_out_while_an_earlier_sale_is_known_to_be_missing(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2019, SALE_2025])
+    plan.gains_and_losses(SALE_2025)
+    assert plan.reminder() == "2019"
+
+    rep = plan.gains()
+    assert rep.rows == []
+    [left_out] = rep.incomplete_rows
+    assert (left_out.status, left_out.reasons) == (
+        "needs_earlier_sales",
+        ("earlier_sales_missing",),
+    )
+    assert not rep.totals_complete
+    # The purchase FIFO picked is the wrong one, so nothing taken from it is shown.
+    assert (left_out.acq_date, left_out.actual_cost, left_out.edit_event_id) == (None, None, None)
+    assert left_out.sale_consideration is not None and not left_out.needs_employer_value
+    assert left_out.note is not None
+    for words in ("ACME", "2019", "G&L_Expanded.xlsx", "by hand"):
+        assert words in left_out.note
+    assert "2025" not in left_out.note
+    assert rep.other_method is not None
+    assert (rep.other_method.short_gain, rep.other_method.long_gain) == (None, None)
+
+    pack = plan.pack()
+    assert not pack.complete
+    [missing] = [m for m in pack.missing if m.kind == "sale"]
+    assert missing.status == "needs_earlier_sales"
+    assert "2019" in missing.what_to_enter and "G&L_Expanded.xlsx" in missing.what_to_enter
+
+    client = TestClient(create_app(plan.cfg), base_url="http://localhost")
+    client.cookies.set(session_cookie_name(plan.cfg), create_session(plan.conn).session_id)
+    shown = client.get("/api/gains", params={"fy": "2025-26", "pan_id": pan_ids(plan.conn)[PAN_A]})
+    [api_row] = shown.json()["incomplete_rows"]
+    assert (api_row["status"], api_row["lot_event"], api_row["event_id"]) == (
+        "needs_earlier_sales",
+        None,
+        None,
+    )
+
+    # With the 2019 file, the 2025 sale takes the 2021 shares.
+    gl_2019 = plan.gains_and_losses(SALE_2019)
+    assert plan.reminder() is None
+    rep = plan.gains()
+    assert rep.incomplete_rows == []
+    [row] = rep.rows
+    assert row.acq_date == date(2021, 5, 17)
+    assert row.foreign is not None and row.foreign.native_cost == Decimal("8000")
+    assert row.term == "LTCG"
+
+    # Undoing it brings back both the reminder and the left-out sale.
+    reverse_import(plan.conn, gl_2019)
+    assert plan.reminder() == "2019"
+    assert plan.gains().rows == []
+
+
+def test_missing_sale_entered_by_hand_or_an_undone_benefit_history_clears_it(
+    plan: _StockPlan,
+) -> None:
+    history = plan.benefit_history(VESTS, [SALE_2019, SALE_2025])
+    plan.gains_and_losses(SALE_2025)
+    plan.by_hand("SELL", date(2019, 6, 20), "60")
+    assert plan.reminder() == "2019" and plan.gains().rows == []
+    plan.by_hand("SELL", date(2019, 6, 20), "40")
+    assert plan.reminder() is None
+    [row] = plan.gains().rows
+    assert row.acq_date == date(2021, 5, 17)
+
+    reverse_import(plan.conn, history)
+    assert plan.reminder() is None
+    # Without the vests nothing says this is a company share.
+    assert {r.status for r in plan.gains().incomplete_rows} == {"work_this_out_by_hand"}
+
+
+def test_only_sales_from_the_missing_one_onwards_are_left_out(plan: _StockPlan) -> None:
+    """In a partly covered year, a sale before the missing one stays worked out."""
+    plan.benefit_history(
+        VESTS, [("04/10/2025", 20), ("06/12/2025", 30), ("06/12/2025", 10), ("08/11/2025", 40)]
+    )
+    plan.gains_and_losses(("04/10/2025", 20), ("06/12/2025", 30), ("08/11/2025", 40))
+    assert plan.reminder() == "2025"
+    rep = plan.gains()
+    assert [r.sell_date for r in rep.rows] == [date(2025, 4, 10)]
+    assert [(r.sell_date, r.units, r.status) for r in rep.incomplete_rows] == [
+        (date(2025, 6, 12), Decimal("10"), "sale_not_recorded"),
+        (date(2025, 6, 12), Decimal("30"), "needs_earlier_sales"),
+        (SOLD_2025, Decimal("40"), "needs_earlier_sales"),
+    ]
+    assert all("2025" in (r.note or "") for r in rep.incomplete_rows)
+
+
+def test_a_missing_sale_follows_the_shares_to_another_account(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2019])
+    with write_tx(plan.conn):
+        moved_to, apart = (
+            int(
+                plan.conn.execute(
+                    "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                    " VALUES ('broker', ?, ?, ?, '2020-01-01')",
+                    (name, name, PAN_A),
+                ).lastrowid
+            )
+            for name in ("Second Broker", "Third Broker")
+        )
+    plan.by_hand("TRANSFER_OUT", date(2022, 3, 10), "100")
+    plan.by_hand("TRANSFER_IN", date(2022, 3, 10), "100", account=moved_to)
+    plan.by_hand("SELL", SOLD_2025, "10", account=moved_to)
+    # Bought in the market and never mixed with the plan's shares.
+    plan.by_hand("BUY", date(2023, 3, 10), "10", account=apart)
+    plan.by_hand("SELL", SOLD_2025, "10", account=apart)
+
+    rep = plan.gains()
+    assert [r.account_id for r in rep.rows] == [apart]
+    assert [(r.account_id, r.status) for r in rep.incomplete_rows] == [
+        (moved_to, "needs_earlier_sales")
+    ]
+
+
+def test_shares_moved_before_the_missing_sale_are_not_in_doubt(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("06/12/2024", 50)])
+    with write_tx(plan.conn):
+        other = int(
+            plan.conn.execute(
+                "INSERT INTO accounts (kind, institution, external_id, owner_pan, created_at)"
+                " VALUES ('broker', 'Second Broker', 'B-2', ?, '2020-01-01')",
+                (PAN_A,),
+            ).lastrowid
+        )
+    plan.by_hand("TRANSFER_OUT", date(2022, 3, 10), "100")
+    plan.by_hand("TRANSFER_IN", date(2022, 3, 10), "100", account=other)
+    plan.by_hand("SELL", SOLD_2025, "10", account=other)
+    assert plan.reminder() == "2024"
+    rep = plan.gains()
+    assert [r.acq_date for r in rep.rows] == [date(2018, 5, 15)] and rep.incomplete_rows == []
+
+
+def test_a_split_after_the_missing_sale_keeps_later_sales_left_out(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2019, ("08/11/2025", 200)])
+    with write_tx(plan.conn):
+        plan.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, action_kind, ex_date, ratio_num, ratio_den,"
+            " detail, source, created_at) VALUES (?, 'SPLIT', '2023-06-01', '2', '1', '{}', 'user', '2023-06-01')",
+            (plan.share_id(),),
+        )
+    plan.gains_and_losses(("08/11/2025", 200))
+    assert plan.gains().rows == []
+    plan.gains_and_losses(SALE_2019)
+    [row] = plan.gains().rows
+    assert (row.acq_date, row.units) == (date(2021, 5, 17), Decimal("200"))
+
+
+def test_missing_sales_reach_the_cached_and_limited_ledgers(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2019, SALE_2025])
+    plan.gains_and_losses(SALE_2025)
+    cache = LedgerCache(plan.cfg.db_path)
+
+    def left_out(ledger: Ledger) -> list[str]:
+        return [r.status for r in realized_gains(ledger, "2025-26", PAN_A).incomplete_rows]
+
+    day = date(2026, 12, 20)
+    assert left_out(cache.get(day)) == ["needs_earlier_sales"]
+    assert left_out(restrict_ledger(cache.get(day), {PAN_A})) == ["needs_earlier_sales"]
+    other = restrict_ledger(cache.get(day), {PAN_B})
+    assert missing_reported_sales(other) == () and other.benefit_histories == ()
+    # An edited sale list is a new ledger, even when no other table changes.
+    with write_tx(plan.conn):
+        plan.conn.execute(
+            "UPDATE import_commits SET content = replace(content, '\"2019-06-20\"', '\"2019-06-21\"'), content_sha = 'x'"
+        )
+    [missing] = missing_reported_sales(cache.get(day))
+    assert missing.listed == ((date(2019, 6, 21), Decimal("100")),)
+    plan.gains_and_losses(SALE_2019)
+    assert left_out(cache.get(day)) == []
+
+
+def test_a_cover_sale_still_uses_its_own_vest(plan: _StockPlan) -> None:
+    """A cover sale draws only from its own vest, so a missing earlier sale can't change it."""
+    plan.benefit_history(VESTS, [SALE_2019])
+    detail = json.loads(
+        plan.conn.execute(
+            "SELECT detail FROM ledger_events WHERE event_type = 'RSU_VEST' AND trade_date = '2021-05-17'"
+        ).fetchone()[0]
+    )
+    plan.by_hand("SELL", SOLD_2025, "10", detail={"linked_vest_key": detail["rsu_vest_key"]})
+    [row] = plan.gains().rows
+    assert row.acq_date == date(2021, 5, 17)
+
+
+def test_etrade_sale_says_the_brokers_report_may_name_other_lots(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("06/12/2025", 10), ("08/11/2025", 10)])
+    plan.gains_and_losses(("06/12/2025", 10))
+    plan.by_hand("SELL", SOLD_2025, "10")
+    from_file, by_hand = plan.gains().rows
+    said = [a for a in from_file.assumptions if "E*TRADE's own report may name different lots" in a]
+    assert len(said) == 1
+    assert not any("E*TRADE" in a for a in by_hand.assumptions)
+
+
+def test_vest_with_no_rate_asks_for_the_employers_value_first(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2025])
+    plan.gains_and_losses(SALE_2025)
+    with write_tx(plan.conn):
+        plan.conn.execute("DELETE FROM fx_rates WHERE as_of = '2018-04-30'")
+    rep = plan.gains()
+    [left_out] = rep.incomplete_rows
+    vest = int(
+        plan.conn.execute(
+            "SELECT id FROM ledger_events WHERE event_type = 'RSU_VEST' AND trade_date = '2018-05-15'"
+        ).fetchone()[0]
+    )
+    assert left_out.needs_employer_value and left_out.edit_event_id == vest
+    assert left_out.status == "needs_cost"
+    [missing] = [
+        m
+        for m in plan.pack().missing
+        if m.kind == "sale"
+    ]
+    for text in (left_out.note or "", missing.what_to_enter):
+        assert text.index("salary tax") < text.index("exchange rate for 2018-04-30")
+
+    edit_event(plan.conn, vest, employer_tax_inr_per_share="3300")
+    [row] = plan.gains().rows
+    assert row.cost_of_acquisition == Decimal("330000.00")
+
+
+def test_a_sale_at_another_broker_does_not_stand_in_for_a_plan_sale(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [SALE_2019, SALE_2025])
+    plan.gains_and_losses(SALE_2025)
+    other = plan.other_account("Second Broker")
+    plan.by_hand("BUY", date(2019, 5, 10), "100", account=other)
+    plan.by_hand("SELL", date(2019, 6, 20), "100", account=other)
+    assert plan.reminder() == "2019"
+    assert plan.gains().rows == []
+    assert "in the account that has the RSU or ESPP shares" in plan.pack().missing[0].what_to_enter
+
+
+def test_overlapping_exports_are_added_up_by_date(plan: _StockPlan) -> None:
+    """Neither file alone shows more sold than the 60 recorded."""
+    june, july, august = ("06/20/2022", 40), ("07/20/2022", 20), ("08/22/2022", 40)
+    plan.benefit_history(VESTS, [june, july])
+    plan.benefit_history(VESTS, [july, august])
+    plan.gains_and_losses(june, july)
+    plan.gains_and_losses(SALE_2025)
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.listed == ((date(2022, 8, 22), Decimal("40")),)
+    assert plan.gains().rows == []
+    plan.gains_and_losses(august)
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_same_day_sales_of_two_grants_or_plans_are_separate_sales(plan: _StockPlan) -> None:
+    day = "06/20/2022"
+    first = _grant_rows([VESTS[0]], [(day, 40)])
+    second = _grant_rows([VESTS[1]], [(day, 40)], grant="GR-2")
+    espp = [
+        {
+            "record_type": "Purchase",
+            "symbol": "ACME",
+            "purchase_date": "06/30/2021",
+            "purchase_price": 85,
+            "sellable_qty": 0, "purchased_qty": 40,
+            "purchase_date_fmv": 100,
+        },
+        {
+            "record_type": "Event",
+            "symbol": "ACME",
+            "event_date": day,
+            "event_type": "SELL",
+            "event_qty": 40,
+        },
+    ]
+    plan.import_grants(first)
+    plan.import_grants(second, espp=espp)
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.listed == ((date(2022, 6, 20), Decimal("120")),)
+
+
+def test_reported_and_recorded_dates_may_differ_by_settlement(plan: _StockPlan) -> None:
+    """Dates match first, so a nearby sale never hides one that is missing."""
+    plan.benefit_history(VESTS, [("06/20/2022", 40), ("06/22/2022", 40), SALE_2025])
+    plan.gains_and_losses(("06/22/2022", 40))
+    plan.gains_and_losses(SALE_2025)
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.listed == ((date(2022, 6, 20), Decimal("40")),)
+    plan.by_hand("SELL", date(2022, 6, 17), "40")
+    assert plan.reminder() is None
+
+
+def test_an_unrecorded_sale_is_missing_from_its_own_tax_year(plan: _StockPlan) -> None:
+    """A sale in January belongs to the tax year that began the April before."""
+    plan.benefit_history(VESTS, [("01/14/2026", 60)])
+    rep = plan.gains("2025-26")
+    [row] = rep.incomplete_rows
+    assert (row.status, row.sell_date, row.units) == (
+        "sale_not_recorded",
+        date(2026, 1, 14),
+        Decimal("60"),
+    )
+    assert not rep.totals_complete and rep.excluded_sales_count == 1
+    assert rep.other_method is not None and rep.other_method.short_gain is None
+    pack = plan.pack()
+    [missing] = pack.missing
+    assert not pack.complete
+    assert (missing.instrument_name, missing.sell_date, missing.units) == (
+        "ACME",
+        date(2026, 1, 14),
+        Decimal("60"),
+    )
+    assert "G&L_Expanded.xlsx for 2026" in missing.what_to_enter
+    assert plan.gains("2026-27").incomplete_rows == []
+
+    plan.gains_and_losses(("01/14/2026", 60))
+    assert len(plan.gains().rows) == 1 and plan.pack().complete
+
+
+# 35 of each 100 vested were sold for tax, and the file lists only the later sale of the other 65.
+TAXED = {"taxed": True, "held": 0}
+KEPT_2019 = ("06/20/2019", 65)
+
+
+def _sold_for_tax(plan: _StockPlan, **grant: Any) -> None:
+    plan.benefit_history(VESTS, [KEPT_2019], **{**TAXED, "held": 65, **grant})
+    plan.gains_and_losses(KEPT_2019)
+    plan.gains_and_losses(("08/11/2025", 10))
+
+
+def test_shares_sold_for_tax_without_a_listed_sale_keep_later_sales_out(plan: _StockPlan) -> None:
+    _sold_for_tax(plan)
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("70"), (date(2018, 5, 15), date(2021, 5, 17))),
+    )
+    [left_out] = plan.gains().incomplete_rows
+    assert left_out.status == "needs_earlier_sales"
+    for words in (
+        "70 of grant GR-1 (vests 2018-05-15, 2021-05-17)",
+        "enter the shares withheld and lower the shares received to match",
+        "link it to its vest",
+    ):
+        assert words in (left_out.note or "")
+    assert not plan.pack().complete
+    # Each vest's own year says so too; how many of the 70 are from it isn't known.
+    [vest_year] = plan.gains("2021-22").incomplete_rows
+    assert (vest_year.status, vest_year.units) == ("sale_not_recorded", None)
+    assert "up to 70 of grant GR-1 (vests 2021-05-17)" in (vest_year.note or "")
+    assert not plan.pack("2021-22").complete
+
+
+def test_tax_sales_are_covered_by_a_file_a_linked_sale_or_withheld_shares(
+    plan: _StockPlan,
+) -> None:
+    _sold_for_tax(plan)
+    # From a Gains & Losses file: two days after the vest, not marked as a cover sale.
+    plan.gains_and_losses(("05/17/2018", 35))
+    [missing] = missing_reported_sales(plan.ledger())
+    # Which vest the other 35 are from isn't known, so both stay in question.
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("35"), (date(2018, 5, 15), date(2021, 5, 17))),
+    )
+    vest = plan.vest("2021-05-17")
+    key = json.loads(vest["detail"])["rsu_vest_key"]
+    plan.by_hand("SELL", date(2021, 6, 30), "35", detail={"linked_vest_key": key})
+    assert plan.reminder() is None
+    [row] = plan.gains().rows
+    assert row.acq_date == date(2021, 5, 17)
+
+    cover = plan.conn.execute(
+        "SELECT id FROM ledger_events WHERE event_type = 'SELL' AND trade_date = '2021-06-30'"
+    ).fetchone()[0]
+    delete_events(plan.conn, [cover])
+    assert plan.reminder() == "2018, 2021" and plan.gains().rows == []
+    edit_event(plan.conn, vest["id"], quantity="65", withheld_shares="35")
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_a_later_sale_not_in_the_file_does_not_cover_shares_sold_for_tax(plan: _StockPlan) -> None:
+    """A sale after the file was downloaded says nothing about the vest."""
+    _sold_for_tax(plan)
+    plan.gains_and_losses(("09/15/2025", 55))
+    assert plan.reminder() == "2018, 2021"
+    assert plan.gains().rows == []
+
+
+@pytest.mark.parametrize(
+    "grant",
+    [
+        # Withheld shares were never released.
+        {"released": {"05/15/2018": 65, "05/17/2021": 65}},
+        {"held": 100, "blocked": 35},
+    ],
+)
+def test_net_vests_and_shares_still_held_are_not_a_gap(
+    plan: _StockPlan, grant: dict[str, Any]
+) -> None:
+    _sold_for_tax(plan, **grant)
+    assert plan.reminder() is None
+    assert len(plan.gains().rows) == 1
+
+
+def test_dividend_units_and_fractions_are_not_a_gap(plan: _StockPlan) -> None:
+    # 102 were released with dividend units, and all were sold.
+    plan.import_grants(
+        _grant_rows([VESTS[0]], [("06/20/2019", 102)], released={"05/15/2018": 102}, **TAXED),
+        _grant_rows([("05/17/2021", 100.6, 80)], [("08/11/2025", 100)], grant="GR-2", **TAXED),
+    )
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.first_unlisted is None
+
+
+def test_shares_moved_out_of_the_plan_are_not_sold_for_tax(plan: _StockPlan) -> None:
+    """The file only shows that all 200 are gone: 130 were moved, so 70 were not."""
+    plan.benefit_history(VESTS, [], **TAXED)
+    other = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2022, 3, 10), "130")
+    plan.by_hand("TRANSFER_IN", date(2022, 3, 10), "130", account=other)
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted_units == Decimal("70")
+
+
+def _as_read_before_balances(plan: _StockPlan) -> int:
+    """Rewrite the Benefit History import as an earlier version saved it."""
+    seq, file_id, instruments, saved = plan.conn.execute(
+        "SELECT ic.seq, f.id, ic.instruments, ic.content FROM import_commits ic"
+        " JOIN import_files f ON f.id = ic.import_file_id"
+        " WHERE f.source_kind = 'etrade_benefit_history'"
+    ).fetchone()
+    earlier = json.loads(saved)
+    del earlier["statement"]["source_facts"]["etrade_plan_balances"]
+    sha = content_checksum(json.dumps(earlier))
+    with write_tx(plan.conn):
+        plan.conn.execute(
+            "UPDATE import_commits SET content = ?, content_sha = ?, checksum = ? WHERE seq = ?",
+            (json.dumps(earlier), sha, commit_checksum(seq, file_id, instruments, sha), seq),
+        )
+    return int(file_id)
+
+
+def _reread(plan: _StockPlan, file_id: int) -> None:
+    prev, content, context = reread_import_preview(plan.conn, plan.cfg, file_id)
+    commit_reread_import(plan.conn, plan.cfg, prev, content, context)
+
+
+@pytest.mark.parametrize("taxed", [True, False])
+def test_a_file_read_before_this_check_is_asked_for_again(plan: _StockPlan, taxed: bool) -> None:
+    """Also when the import has no salary tax: that doesn't show that nothing was sold for it."""
+    _sold_for_tax(plan, taxed=taxed)
+    file_id = _as_read_before_balances(plan)
+    [left_out] = plan.gains().incomplete_rows
+    assert "Read this file again" in (left_out.note or "")
+    assert plan.reminder() == "Read BenefitHistory.xlsx again"
+    # Entering sales isn't a substitute for reading the file.
+    plan.gains_and_losses(("05/17/2018", 35), ("05/19/2021", 35))
+    assert plan.reminder() == "Read BenefitHistory.xlsx again" and not plan.pack().complete
+
+    _reread(plan, file_id)
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_a_file_that_does_not_say_what_is_held_is_not_taken_as_no_gap(plan: _StockPlan) -> None:
+    _sold_for_tax(plan, taxed=False, held=None)
+    assert plan.reminder() == "Download BenefitHistory.xlsx again"
+    assert plan.gains().rows == []
+    plan.benefit_history(VESTS, [KEPT_2019], held=135)
+    assert plan.reminder() is None and len(plan.gains().rows) == 1
+
+
+def test_reading_a_file_again_does_not_make_it_newer(plan: _StockPlan) -> None:
+    """The file is from 2023, so a transfer in 2024 can't explain the 70 it says are gone."""
+    file_id = plan.benefit_history(VESTS, [], taxed=True, held=130)
+    with write_tx(plan.conn):
+        plan.conn.execute("UPDATE import_files SET imported_at = '2023-01-10T10:00:00+00:00'")
+    other = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2024, 3, 10), "130")
+    plan.by_hand("TRANSFER_IN", date(2024, 3, 10), "130", account=other)
+    plan.by_hand("SELL", SOLD_2025, "130", account=other)
+    for _ in range(3):
+        [missing] = missing_reported_sales(plan.ledger())
+        assert missing.unlisted_units == Decimal("70")
+        assert plan.gains().rows == []
+        _reread(plan, file_id)
+
+
+@pytest.mark.parametrize(("symbol", "grant"), [("OTHR", "GR-9"), ("ACME", "GR-9")])
+def test_a_newer_file_of_other_shares_does_not_make_this_one_newer(
+    plan: _StockPlan, symbol: str, grant: str
+) -> None:
+    plan.benefit_history(VESTS, [], taxed=True, held=130)
+    with write_tx(plan.conn):
+        plan.conn.execute("UPDATE import_files SET imported_at = '2023-01-10T10:00:00+00:00'")
+    other = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2024, 3, 10), "130")
+    plan.by_hand("TRANSFER_IN", date(2024, 3, 10), "130", account=other)
+    plan.by_hand("SELL", SOLD_2025, "130", account=other)
+    rows = _grant_rows([("05/16/2022", 10, 90)], [], grant=grant)
+    plan.import_grants([{**row, "symbol": symbol} for row in rows])
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted_units == Decimal("70")
+    assert plan.gains().rows == []
+
+
+def test_every_grant_and_vest_to_correct_is_named(plan: _StockPlan) -> None:
+    first = [(f"05/15/{year}", 100, 50) for year in range(2016, 2022)]
+    plan.import_grants(
+        _grant_rows(first, [], taxed=True, held=390),
+        _grant_rows([("06/15/2021", 40, 80)], [], grant="GR-2", taxed=True, held=26),
+    )
+    plan.gains_and_losses(("08/11/2025", 10))
+    vests = ", ".join(f"{year}-05-15" for year in range(2016, 2022))
+    [asked] = plan.pack().missing
+    assert (
+        f"210 of grant GR-1 (vests {vests}); 14 of grant GR-2 (vests 2021-06-15)"
+        in asked.what_to_enter
+    )
+    [item] = [
+        it
+        for it in build_data_health(plan.ledger(), plan.conn, plan.cfg)["items"]
+        if it["code"] == "etrade_missing_gl"
+    ]
+    assert asked.what_to_enter in item["explanation"]
+
+
+def test_a_stray_sale_near_one_vest_does_not_rule_that_vest_out(plan: _StockPlan) -> None:
+    _sold_for_tax(plan)
+    plan.gains_and_losses(("05/16/2018", 1))
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted == (
+        UnlistedShares("GR-1", Decimal("69"), (date(2018, 5, 15), date(2021, 5, 17))),
+    )
+
+
+def test_a_past_date_does_not_make_later_sales_a_gap(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("08/12/2024", 50), ("08/11/2025", 150)])
+    plan.gains_and_losses(("08/12/2024", 50))
+    assert missing_reported_sales(load_ledger(plan.conn, as_of=date(2025, 3, 31))) == ()
+
+
+def test_espp_shares_shown_as_sellable_and_blocked_are_counted_once(plan: _StockPlan) -> None:
+    """60 of 100 are still held, so 40 left: 60 counted twice would hide them."""
+    purchase = {"record_type": "Purchase", "symbol": "ACME", "purchase_date": "06/30/2021", "purchase_price": 85, "purchased_qty": 100, "purchase_date_fmv": 100, "sellable_qty": 60, "blocked_qty": 60}
+    plan.import_grants(espp=[purchase])
+    [missing] = missing_reported_sales(plan.ledger())
+    assert missing.unlisted == (UnlistedShares(None, Decimal("40"), (date(2021, 6, 30),)),)
+    assert plan.reminder() == "Check the ESPP shares that left the plan"
+    plan.by_hand("SELL", date(2022, 6, 20), "40")
+    assert plan.reminder() is None
+
+
+def test_a_sale_that_found_too_few_shares_keeps_later_sales_out(plan: _StockPlan) -> None:
+    """Its vest had 100 of the 120 it sold. The other 20 may be from the shares left of 2018."""
+    plan.benefit_history(VESTS, [("06/30/2021", 120)])
+    key = json.loads(plan.vest("2021-05-17")["detail"])["rsu_vest_key"]
+    plan.by_hand("SELL", date(2021, 6, 30), "120", detail={"linked_vest_key": key})
+    plan.by_hand("SELL", SOLD_2025, "10")
+    assert missing_reported_sales(plan.ledger()) == ()
+    rep = plan.gains()
+    assert rep.rows == []
+    [left_out] = rep.incomplete_rows
+    assert left_out.reasons == ("unmatched_disposal",)
+    assert "The ACME sale of 2021-06-30 is 20 shares short" in (left_out.note or "")
+    assert not plan.pack().complete
+
+    # Shares bought after the short sale can't be the ones it sold.
+    plan.by_hand("BUY", date(2024, 9, 10), "50")
+    plan.by_hand("SELL", date(2025, 9, 11), "95")
+    assert [(r.acq_date, r.units) for r in plan.gains().rows] == [(date(2024, 9, 10), Decimal("5"))]
+
+
+def test_withheld_shares_split_wrongly_across_vests_keep_later_sales_out(plan: _StockPlan) -> None:
+    """The total is right, but 2 of the shares sold in 2019 are recorded on the 2021 vest."""
+
+    def withheld(first: int, second: int) -> None:
+        for day, shares in (("2018-05-15", first), ("2021-05-17", second)):
+            vest = plan.conn.execute(
+                "SELECT MAX(id) FROM ledger_events WHERE event_type = 'RSU_VEST' AND trade_date = ?",
+                (day,),
+            ).fetchone()[0]
+            edit_event(plan.conn, vest, quantity=str(100 - shares), withheld_shares=str(shares))
+
+    plan.benefit_history(VESTS, [KEPT_2019, ("08/11/2025", 10)], taxed=True, held=55)
+    withheld(37, 33)
+    plan.gains_and_losses(KEPT_2019)
+    plan.gains_and_losses(("08/11/2025", 10))
+    broker = plan.other_account("Second Broker")
+    plan.by_hand("BUY", date(2022, 9, 12), "5", account=broker)
+    plan.by_hand("SELL", SOLD_2025, "5", account=broker)
+    assert missing_reported_sales(plan.ledger()) == ()
+
+    rep = plan.gains()
+    assert [r.acq_date for r in rep.rows] == [date(2022, 9, 12)]
+    [left_out] = rep.incomplete_rows
+    assert "The ACME sale of 2019-06-20 is 2 shares short" in (left_out.note or "")
+    assert "withheld on each vest may be split wrongly" in (left_out.note or "")
+    assert not plan.pack().complete
+
+    withheld(35, 35)
+    assert sorted(r.acq_date for r in plan.gains().rows) == [date(2021, 5, 17), date(2022, 9, 12)]
+    assert plan.pack().complete
+
+
+def test_a_short_plan_sale_keeps_out_plan_shares_already_moved_elsewhere(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("06/30/2021", 120)], held=0)
+    broker = plan.other_account("Second Broker")
+    plan.by_hand("TRANSFER_OUT", date(2021, 6, 1), "100")
+    plan.by_hand("TRANSFER_IN", date(2021, 6, 1), "100", account=broker)
+    plan.by_hand("SELL", date(2021, 6, 30), "120")
+    plan.by_hand("SELL", SOLD_2025, "50", account=broker)
+    assert missing_reported_sales(plan.ledger()) == ()
+    rep = plan.gains()
+    assert rep.rows == []
+    assert ["is 20 shares short" in (r.note or "") for r in rep.incomplete_rows] == [True]
+
+
+@pytest.mark.parametrize(
+    ("held", "asked"),
+    [
+        # Nothing was sold for tax: the 135 left are 270 after the split.
+        (270, None),
+        (200, "2018, 2021"),
+    ],
+)
+def test_shares_held_after_a_split_are_compared_in_the_same_units(
+    plan: _StockPlan, held: int, asked: str | None
+) -> None:
+    plan.benefit_history(VESTS, [KEPT_2019], taxed=True, held=held)
+    plan.gains_and_losses(KEPT_2019)
+    with write_tx(plan.conn):
+        plan.conn.execute(
+            "INSERT INTO corporate_actions (instrument_id, ex_date, action_kind, ratio_num, "
+            "ratio_den, source, created_at) "
+            "VALUES (?, '2022-06-10', 'SPLIT', '2', '1', 'manual', '2022-06-10')",
+            (plan.share_id(),),
+        )
+    assert plan.reminder() == asked
+    # The 70 missing are 35 of the shares that vested.
+    plan.gains_and_losses(("05/19/2021", 35))
+    assert plan.reminder() is None
+
+
+def test_lots_already_in_the_receiving_account_are_sold_first(plan: _StockPlan) -> None:
+    """Nothing missing from the plan can change which shares were there before the transfer."""
+    plan.benefit_history(VESTS, [SALE_2019])
+    other = plan.other_account("Second Broker")
+    plan.by_hand("BUY", date(2018, 5, 2), "15", account=other)
+    plan.by_hand("TRANSFER_OUT", date(2022, 3, 10), "100")
+    plan.by_hand("TRANSFER_IN", date(2022, 3, 10), "100", account=other)
+    plan.by_hand("SELL", SOLD_2025, "20", account=other)
+    rep = plan.gains()
+    assert [(r.acq_date, r.units) for r in rep.rows] == [(date(2018, 5, 2), Decimal("15"))]
+    assert [(r.status, r.units) for r in rep.incomplete_rows] == [
+        ("needs_earlier_sales", Decimal("5"))
+    ]
+
+
+def test_a_sale_before_23_july_2024_asks_for_nothing_but_the_work(plan: _StockPlan) -> None:
+    plan.benefit_history(VESTS, [("06/20/2024", 100)])
+    plan.gains_and_losses(("06/20/2024", 100))
+    with write_tx(plan.conn):
+        plan.conn.execute("DELETE FROM fx_rates WHERE as_of = '2018-04-30'")
+    [row] = plan.gains("2024-25").incomplete_rows
+    assert (row.status, row.reasons) == (
+        "work_this_out_by_hand",
+        ("custom_asset_tax_unsupported",),
+    )
+    assert not row.needs_employer_value
+    [missing] = plan.pack("2024-25").missing
+    assert missing.what_to_enter == "Work this sale out by hand; the note says why."
+    assert "needs" not in (missing.detail or "") and "employer" not in (missing.detail or "")
