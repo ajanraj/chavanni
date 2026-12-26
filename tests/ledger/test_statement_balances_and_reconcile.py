@@ -310,6 +310,101 @@ def test_dpc9_real_layout_keeps_transaction_particulars() -> None:
     assert is_market_sale(ev.event_type, ev.detail) is True
 
 
+def _early_pay_in_dpc9(rows: str) -> bytes:
+    return (
+        "01~12081600~1208160012345678~ABCDE1234F~01082026~30092026\n"
+        "02~INE009A01021~INFOSYS LTD~S1~0~EQ\n"
+        "03~01082026~Opening Balance~~~0.000\n"
+        f"{rows}"
+        "05~30092026~Closing Balance~~~0.000\n"
+    ).encode()
+
+
+def test_dpc9_skips_early_pay_in_marks_that_leave_the_balance_unchanged() -> None:
+    parsed = parse_cdsl_dpc9(_early_pay_in_dpc9(
+        "04~31082026~INITIAL PUBLIC OFFERING CREDIT~C~15.000~15.000~~~~\n"
+        "04~02092026~EP-IREM Txn:1~C~15.000~15.000~~~~\n"
+        "04~03092026~EP-REVL Txn:2~D~15.000~15.000~~~~\n"
+        "04~03092026~EP-DR Txn:3~D~15.000~0.000~~~~\n"
+    ))
+    assert [(ev.event_type, ev.trade_date.day) for ev in parsed.events] == [
+        ("TRANSFER_IN", 31),
+        ("TRANSFER_OUT", 3),
+    ]
+    assert [w for w in parsed.warnings if "balance unchanged" in w] == [
+        "Skipped 2 row(s) that left the share balance unchanged, such as early pay-in marks "
+        "around a sale. They moved no units."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rows", "count"),
+    [
+        (  # The balances don't add up.
+            "03~01082026~Opening Balance~~~0.000\n"
+            "04~31082026~IPO CREDIT~C~15.000~15.000~~~~\n"
+            "04~02092026~EP-IREM Txn:1~C~15.000~15.000~~~~\n"
+            "04~03092026~EP-DR Txn:3~D~15.000~5.000~~~~\n",
+            3,
+        ),
+        (  # A row between them can't be read.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "04~bad-date~Credit~C~5~15~~~~\n"
+            "04~03082026~Market Sale~D~5~10~~~~\n"
+            "05~30092026~Closing Balance~~~10\n",
+            2,
+        ),
+        (  # A second account starts with no opening balance.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "03~1208160087654321~FGHIJ5678K\n"
+            "04~02082026~Credit~C~10~10~~~~\n"
+            "05~30092026~Closing Balance~~~10\n",
+            2,
+        ),
+        (  # A row names its own share and has no balance.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "04~02082026~Credit~C~5~10~~~~\n"
+            "04~TXN9001~1208160012345678~INE009A01021~INFOSYS LTD~DR~03082026~1.000~0.00~Market Sale\n"
+            "05~30092026~Closing Balance~~~14\n",
+            3,
+        ),
+        (  # An older 05 transaction row has no balance.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "04~02082026~Credit~C~5~10~~~~\n"
+            "05~INE009A01021~INFOSYS LTD~DR~03082026~1.000~0.00~Market Sale\n"
+            "05~30092026~Closing Balance~~~14\n",
+            3,
+        ),
+        (  # The closing balance can't be read.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "04~02082026~Credit~C~5~10~~~~\n"
+            "05~30092026~Closing Balance~~~bad\n",
+            2,
+        ),
+        (  # The file ends inside the last balance.
+            "03~01082026~Opening Balance~~~0\n"
+            "04~01082026~Credit~C~10~10~~~~\n"
+            "04~03082026~Credit~C~90~10",
+            2,
+        ),
+    ],
+)
+def test_dpc9_keeps_every_row_when_balances_cannot_be_trusted(rows: str, count: int) -> None:
+    raw = (
+        "01~12081600~1208160012345678~ABCDE1234F~01082026~30092026\n"
+        "02~INE009A01021~INFOSYS LTD~S1~0~EQ\n"
+        f"{rows}"
+    ).encode()
+    parsed = parse_cdsl_dpc9(raw)
+    assert len(parsed.events) == count
+    assert not any("balance unchanged" in w for w in parsed.warnings)
+
+
 # --------------------------------------------------------------------------------------
 # #79 item 2: seed-demo Reconcile
 # --------------------------------------------------------------------------------------
