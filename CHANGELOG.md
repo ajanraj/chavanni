@@ -20,11 +20,11 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Summary:** same-day NPS scheme changes involving a scheme with missing purchase history or missing NAV no longer distort portfolio TWR.
 - **Summary:** Portfolio TWR no longer shows a large false gain or loss when you buy much more than you already held, or trade within a day, by [Karan Sharma](https://github.com/mr-karan) (#369).
 - **Tax & Holdings:** shares and ETFs without an Indian ISIN no longer get Indian listed-share tax rates (s.111A/s.112A), intraday speculative matching, or Indian price/sector lookups until you confirm whether they are listed in India. You will be asked once in **Quality** for any holding saved without an ISIN (price updates pause for those until answered), and if you previously entered a foreign share by a ticker that also exists on NSE (such as `INFY`), check it in **Holdings** (and any saved column mappings in **Settings → Sync & Backups**) in case it was matched to the Indian company.
+- **Holdings:** a warning that a bonus doesn't match the statement now shows only on that share, not on every holding, by [AjanRaj](https://github.com/ajanraj) (#395).
 - **Summary:** Monthly Cashflows no longer counts a repeat statement with unchanged holdings as new money in, by [AjanRaj](https://github.com/ajanraj) (#348).
 - **Inbox:** in Quartz, Glaze and Sodium, the note saying what an import still needs is readable again instead of one letter per line.
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
-- **Holdings:** a warning that a bonus doesn't match the statement now shows only on that share, not on every holding, by [AjanRaj](https://github.com/ajanraj) (#395).
 - **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).
 
 Other contributors: [AjanRaj](https://github.com/ajanraj) (#388)
