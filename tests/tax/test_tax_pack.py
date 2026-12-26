@@ -33,6 +33,7 @@ from chavanni.core.tax.pack import (
 from chavanni.core.tax.rules import RULES_DISCLAIMER
 from chavanni.web.app import create_app
 from chavanni.web.auth import create_session, session_cookie_name
+from tests.support.statement_import_helpers import HDFC, demat_cas_model, import_file, setup
 from tests.tax.test_tax_cases import (
     _case_fys,
     _plain_unit,
@@ -577,6 +578,22 @@ def test_pack_for_a_person_with_nothing_at_all_is_complete(tmp_path: Path) -> No
     assert totals["total_income"]["Amount"] == "0.00"
     _h, accounts = _csv_parts(zf.read("accounts_and_statements.csv").decode("utf-8"))
     assert accounts == []
+
+
+def test_each_statement_in_the_pack_keeps_its_own_date(tmp_path: Path) -> None:
+    cfg, conn = setup(tmp_path)
+    statement_dates = ["2025-06-30", "2025-09-30", "2025-12-31"]
+    for day in statement_dates:
+        cas = demat_cas_model(day, [{"equities": [(HDFC, "HDFC BANK LTD", 10, 1000)]}])
+        import_file(conn, cfg, {"name": f"{day}.pdf", "raw": f"%PDF {day}".encode(), "cas": cas})
+    ledger = load_ledger(conn)
+    conn.close()
+    gains = realized_gains(ledger, "2025-26", PAN_A)
+    income = compute_income(ledger, "2025-26", pan=PAN_A)
+    zf = _open_zip(build_tax_pack(ledger=ledger, gains=gains, income=income).zip_bytes)
+    _h, accounts = _csv_parts(zf.read("accounts_and_statements.csv").decode("utf-8"))
+    assert [row["Coverage End"] for row in accounts] == statement_dates
+    assert [row["Statement Date"] for row in accounts] == statement_dates
 
 
 def test_pack_for_a_ledger_with_a_merger(tmp_path: Path) -> None:
