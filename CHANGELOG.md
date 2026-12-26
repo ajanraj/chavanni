@@ -25,6 +25,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
 - **Tax pack:** each statement in the accounts list now shows its own date, not the newest statement's, by [AjanRaj](https://github.com/ajanraj) (#397).
+- **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).
 
 Other contributors: [AjanRaj](https://github.com/ajanraj) (#388)
 
