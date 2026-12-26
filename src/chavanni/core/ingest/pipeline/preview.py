@@ -310,7 +310,16 @@ def _epf_duplicate_reason(
         if str(detail.get(key) or "").strip()
     ]
     has_taxable = str(detail.get("taxable_corpus") or "").strip() != ""
-    if not split_keys and not has_taxable:
+    foreign_div_keys = (
+        [
+            key
+            for key in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+            if str(detail.get(key) or "").strip()
+        ]
+        if ev.event_type == "DIVIDEND"
+        else []
+    )
+    if not split_keys and not has_taxable and not foreign_div_keys:
         return base_reason
     row = conn.execute("SELECT detail FROM ledger_events WHERE id = ?", (held_id,)).fetchone()
     try:
@@ -346,6 +355,36 @@ def _epf_duplicate_reason(
                 "The taxable-corpus part in this file won't be saved because this opening "
                 "balance is already in your ledger. Edit the opening balance under "
                 f"Holdings → Ledger events to {verb} it."
+            )
+    if foreign_div_keys:
+        same_div = True
+        for key in foreign_div_keys:
+            if key not in existing:
+                same_div = False
+                break
+            if key == "foreign_tax_withheld":
+                if not _same_decimal(existing.get(key), detail.get(key)):
+                    same_div = False
+                    break
+            else:
+                if str(existing.get(key) or "").strip() != str(detail.get(key) or "").strip():
+                    same_div = False
+                    break
+        if same_div:
+            notes.append("The foreign tax withheld details match the saved dividend.")
+        else:
+            verb = (
+                "change"
+                if any(
+                    k in existing
+                    for k in ("foreign_tax_withheld", "dividend_tax_date", "dividend_tax_country")
+                )
+                else "add"
+            )
+            notes.append(
+                "The foreign tax withheld details in this file won't be saved because this "
+                "dividend is already in your ledger. Edit the dividend under "
+                f"Holdings → Ledger events to {verb} them."
             )
     return f"Duplicate: {base_reason[0].lower() + base_reason[1:]} {' '.join(notes)}"
 
@@ -657,11 +696,20 @@ def preview_statement(
             if inst is None:
                 continue
             cand = conn.execute(
-                "SELECT id, kind, isin, ticker FROM instruments WHERE id = ?", (target_id,)
+                "SELECT id, kind, isin, ticker, currency FROM instruments WHERE id = ?",
+                (target_id,),
             ).fetchone()
             if cand is None or str(cand["kind"] or "") == "benchmark":
                 raise IngestionError(f"Chosen instrument #{target_id} is not a valid match for {key}.")
             from chavanni.core.ledger.listing import _normalize_ticker
+
+            cand_ccy = str(cand["currency"] or "INR").strip().upper() or "INR"
+            inst_ccy = str(inst.currency or "INR").strip().upper() or "INR"
+            if cand_ccy != inst_ccy:
+                raise IngestionError(
+                    f"Chosen instrument #{target_id} is in {cand_ccy}, "
+                    f"which does not match {inst.name or key} ({inst_ccy})."
+                )
 
             cand_kind = str(cand["kind"] or "")
             kind_ok = cand_kind == inst.kind or (
@@ -681,6 +729,59 @@ def preview_statement(
         else:
             raise IngestionError(f"Unsupported instrument answer '{raw_ans}' for {key}.")
     acc_by_key = {a.account_key: a for a in parsed.accounts}
+
+    # Refuse currency mismatches early in preview (covers mixed parsers, mapped files targeting
+    # a foreign holding, re-reads of old CSVs whose `currency` column was previously ignored, and
+    # files whose ISIN already has live rows in another currency).
+    from chavanni.core.ingest.pipeline.common import check_or_release_isin_currency_conflict
+    from chavanni.core.ledger.models import normalize_currency, validate_instrument_currency_rules
+
+    seen_isins_ccy: dict[str, tuple[str, str]] = {}
+    for ikey, inst in parsed.instruments.items():
+        try:
+            inst_ccy = validate_instrument_currency_rules(
+                currency=inst.currency,
+                kind=inst.kind,
+                isin=inst.isin,
+                amfi_code=inst.amfi_code,
+            )
+        except ValueError as exc:
+            raise IngestionError(str(exc)) from exc
+        if inst.isin:
+            clean_isin = inst.isin.strip().upper()
+            prev = seen_isins_ccy.get(clean_isin)
+            if prev is not None and prev[0] != inst_ccy:
+                raise IngestionError(
+                    f"{inst.name} ({clean_isin}) mixes {prev[0]} and {inst_ccy} in the same file. "
+                    "Keep one currency per share."
+                )
+            seen_isins_ccy[clean_isin] = (inst_ccy, inst.name)
+        pinned_id = inst_pins.get(ikey)
+        if pinned_id is not None:
+            pinned_row = conn.execute(
+                "SELECT id, name, currency FROM instruments WHERE id = ?",
+                (int(pinned_id),),
+            ).fetchone()
+            if pinned_row is not None:
+                pinned_ccy = normalize_currency(pinned_row["currency"])
+                if pinned_ccy != inst_ccy:
+                    raise IngestionError(
+                        f"{inst.name} was previously saved in {pinned_ccy}, but reading this file "
+                        f"now gives {inst_ccy}. Undo the original import first, then import the "
+                        f"file again in {inst_ccy}."
+                    )
+        elif inst.isin:
+            check_or_release_isin_currency_conflict(conn, inst.isin, inst_ccy, release=False)
+    for ev in parsed.events:
+        inst = parsed.instruments.get(ev.instrument_key)
+        if inst is not None:
+            ev_ccy = normalize_currency(ev.currency)
+            inst_ccy = normalize_currency(inst.currency)
+            if ev_ccy != inst_ccy:
+                raise IngestionError(
+                    f"{inst.name} is recorded in {inst_ccy}, but this file does not supply "
+                    f"{inst_ccy} amounts. Use Chavanni CSV or statement-v1 with currency={inst_ccy}."
+                )
 
     def _match_accounts() -> parser_registry.AccountMatching:
         return parser_registry.match_accounts(
@@ -1504,11 +1605,69 @@ def preview_statement(
         return redacted[text]
 
     safe_diff_events: list[DiffEvent] = []
+    has_foreign_diff = any(
+        normalize_currency(d.event.currency) != "INR" for d in diff_events
+    )
+    fx_store = None
+    has_synced_fx = False
+    latest_fx_date: date | None = None
+    if has_foreign_diff:
+        from chavanni.core.fx import load_fx_store
+
+        fx_store = load_fx_store(conn)
+        has_synced_fx = (
+            conn.execute(
+                "SELECT 1 FROM fx_rates WHERE source = 'sbi_tt_buy' LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        latest_fx_date = fx_store.latest_date("USD")
     for d in diff_events:
         safe = (_redacted(d.reason), _redacted(d.instrument_name), _redacted(d.account_label))
-        if safe != (d.reason, d.instrument_name, d.account_label):
+        ev_ccy = normalize_currency(d.event.currency)
+        fx_fields: dict[str, object] = {"currency": ev_ccy}
+        if ev_ccy != "INR" and fx_store is not None:
+            from chavanni.core.ledger.engine import ACQUISITION_EVENTS, acquisition_facts
+            from chavanni.core.rounding import to_paisa
+
+            ev = d.event
+            ev_detail = ev.detail if isinstance(ev.detail, dict) else {}
+            lookup_date: date | None = ev.trade_date
+            if ev.event_type in ACQUISITION_EVENTS:
+                base_facts = acquisition_facts(ev.event_type, ev_detail, ev.amount, ev.fees)
+                if not base_facts.acquired_known:
+                    lookup_date = None
+                else:
+                    raw_acq = ev_detail.get("acquired_on") or ev_detail.get("original_acq_date")
+                    if raw_acq:
+                        try:
+                            lookup_date = date.fromisoformat(str(raw_acq))
+                        except ValueError:
+                            lookup_date = ev.trade_date
+            if lookup_date is not None:
+                hit = fx_store.lookup(ev_ccy, lookup_date)
+                if hit is not None:
+                    fx_fields.update(
+                        fx_rate=hit.rate,
+                        fx_date=hit.as_of,
+                        fx_source=hit.source_label,
+                        inr_amount=to_paisa(d.amount * hit.rate),
+                    )
+                else:
+                    fx_fields.update(
+                        fx_missing_date=lookup_date,
+                        fx_not_fetched=(
+                            not has_synced_fx
+                            and (latest_fx_date is None or lookup_date > latest_fx_date)
+                        ),
+                    )
+        if safe != (d.reason, d.instrument_name, d.account_label) or ev_ccy != "INR":
             d = dataclasses.replace(
-                d, reason=safe[0], instrument_name=safe[1], account_label=safe[2]
+                d,
+                reason=safe[0],
+                instrument_name=safe[1],
+                account_label=safe[2],
+                **fx_fields,
             )
         safe_diff_events.append(d)
     safe_groups = [
@@ -1550,11 +1709,16 @@ def preview_statement(
             inst = parsed.instruments.get(ikey)
             if inst is None:
                 continue
-            if is_foreign_isin(inst.isin):
+            inst_ccy = normalize_currency(inst.currency)
+            if is_foreign_isin(inst.isin) and inst_ccy == "INR":
                 foreign_isin_names.add(f"{inst.name} ({inst.isin})")
             if ikey in internal_pins or inst.different_share:
                 continue
             if inst.kind not in ("equity", "etf") or not inst.ticker:
+                continue
+            # A share in another currency counts as not listed in India without asking (#330);
+            # its ticker is never matched to an Indian share.
+            if inst_ccy != "INR":
                 continue
             if not inst.isin:
                 # If the user already has an ISIN-less holding for this ticker marked not listed
@@ -1565,9 +1729,10 @@ def preview_statement(
                     WHERE upper(trim(coalesce(ticker, ''))) = ?
                       AND kind = ?
                       AND coalesce(trim(isin), '') = ''
+                      AND upper(trim(coalesce(currency, 'INR'))) = ?
                     ORDER BY id LIMIT 1
                     """,
-                    (inst.ticker.strip().upper(), inst.kind),
+                    (inst.ticker.strip().upper(), inst.kind, inst_ccy),
                 ).fetchone()
                 if existing_not_indian is not None:
                     try:
@@ -1609,9 +1774,10 @@ def preview_statement(
                     WHERE upper(trim(coalesce(ticker, ''))) = ?
                       AND kind = ?
                       AND coalesce(trim(isin), '') = ''
+                      AND upper(trim(coalesce(currency, 'INR'))) = ?
                     ORDER BY id LIMIT 1
                     """,
-                    (inst.ticker.strip().upper(), inst.kind),
+                    (inst.ticker.strip().upper(), inst.kind, inst_ccy),
                 ).fetchone()
                 if existing_unlisted is not None:
                     try:
@@ -1645,8 +1811,8 @@ def preview_statement(
         warnings.append(
             "Amounts for non-Indian ISIN holding(s) ("
             + ", ".join(foreign_isin_list)
-            + ") will be read as rupees (₹) until foreign currency support lands. "
-            "Confirm before committing."
+            + ") have no foreign currency set and will be read as rupees (₹). "
+            "Confirm before committing, or set the currency column to USD."
         )
 
     return ImportPreview(

@@ -10,6 +10,7 @@ import { chosenAccountId, eventTypeForKind } from "../../lib/manualAccounts";
 import {
   canRepeatMonthly,
   catalogSearchPlaceholder,
+  INR_ONLY_KINDS,
   manualFieldPlan,
   manualPanelTitle,
   showsInstrumentIdentifiers,
@@ -32,6 +33,7 @@ export interface ManualPrefill {
   isin: string;
   ticker: string;
   price: string;
+  currency?: string;
   /** The existing instrument this form was opened from, if any (#327). */
   instrumentId?: number;
   /** The kind of entry to start with. */
@@ -64,6 +66,7 @@ function emptyForm(pan: string): ManualFormState {
   return {
     pan,
     kind: "equity",
+    currency: "INR",
     name: "",
     ticker: "",
     isin: "",
@@ -73,6 +76,9 @@ function emptyForm(pan: string): ManualFormState {
     price: "",
     amount: "",
     fees: "0",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
@@ -159,10 +165,14 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         setMForm((prev) => ({
           ...prev,
           kind: prefill.kind,
+          currency: (prefill.currency || "INR").toUpperCase(),
           name: prefill.name,
           isin: prefill.isin,
           ticker: prefill.ticker,
           price: prefill.price,
+          foreign_tax_withheld: "",
+          dividend_tax_date: "",
+          dividend_tax_country: "",
           event_type: eventTypeForKind(prefill.kind, prefill.eventType ?? "BUY"),
           fd_reference: "",
           fd_rate_pct: "",
@@ -192,7 +202,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
   }, [mForm]);
 
   useEffect(() => {
-    if (!open || !supportsCatalogSearch(mForm.kind)) {
+    if (!open || !supportsCatalogSearch(mForm.kind, mForm.currency)) {
       setSearchResults([]);
       setDropdownOpen(false);
       return;
@@ -225,7 +235,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, searchQuery, mForm.kind]);
+  }, [open, searchQuery, mForm.kind, mForm.currency]);
 
   const computedAmount = useMemo(() => {
     const q = Number(mForm.quantity || "0");
@@ -274,9 +284,11 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     } else {
       amt = mForm.amount;
     }
+    const cleanCurrency = (mForm.currency || "INR").toUpperCase();
     const payload: ManualPayload = {
       pan: mForm.pan,
       kind: mForm.kind,
+      currency: cleanCurrency,
       event_type: mForm.event_type,
       trade_date: mForm.trade_date,
       name: mForm.name,
@@ -285,6 +297,17 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       amount: amt,
       fees: mForm.fees,
     };
+    if (mForm.event_type === "DIVIDEND") {
+      if (mForm.foreign_tax_withheld.trim()) {
+        payload.foreign_tax_withheld = mForm.foreign_tax_withheld.trim();
+      }
+      if (mForm.dividend_tax_date.trim()) {
+        payload.dividend_tax_date = mForm.dividend_tax_date.trim();
+      }
+      if (mForm.dividend_tax_country.trim()) {
+        payload.dividend_tax_country = mForm.dividend_tax_country.trim();
+      }
+    }
     if (showsInstrumentIdentifiers(mForm.kind)) {
       payload.isin = mForm.isin;
       payload.ticker = mForm.ticker;
@@ -345,6 +368,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       const next = {
         ...prev,
         kind: nextKind,
+        currency: INR_ONLY_KINDS.has(nextKind) ? "INR" : prev.currency,
         event_type: nextEvent,
         // Instrument details belong to the old kind; keeping them could resolve to the wrong
         // holding on the server or submit the old price under a new asset kind.
@@ -354,6 +378,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
         quantity: "1",
         price: "",
         amount: "",
+        foreign_tax_withheld: "",
+        dividend_tax_date: "",
+        dividend_tax_country: "",
         employee_amount:
           nextKind === "epf" && nextEvent === "CONTRIBUTION" ? prev.employee_amount : "",
         employer_amount:
@@ -449,7 +476,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
     await sendManual(buildManualPayload());
   };
 
-  const searchSlot = supportsCatalogSearch(mForm.kind) ? (
+  const searchSlot = supportsCatalogSearch(mForm.kind, mForm.currency) ? (
     <div className="relative">
       <Field label="Search NSE / AMFI catalog" optional description="Pick a result to fill in the details.">
         <Input
@@ -472,7 +499,10 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
       )}
       {dropdownOpen && searchResults.length > 0 && (
         <div className="absolute z-(--z-lifted) mt-1 w-full max-h-56 overflow-y-auto rounded-popup border border-rule-strong bg-surface-raised shadow-raised divide-y divide-rule">
-          {searchResults.map((item) => (
+          {searchResults.map((item) => {
+            const itemCcy = (item.currency || "INR").toUpperCase();
+            const itemSym = itemCcy === "USD" ? "$" : itemCcy === "INR" ? "₹" : `${itemCcy} `;
+            return (
             <button
               key={item.id}
               type="button"
@@ -485,6 +515,7 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                   const next = {
                     ...prev,
                     kind: item.kind,
+                    currency: itemCcy,
                     name: item.name,
                     isin: item.isin || "",
                     ticker: item.ticker || "",
@@ -505,15 +536,17 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
                 <div className="font-semibold text-sm truncate">{item.name}</div>
                 <div className="font-mono-code text-xs text-ink-muted">
                   {instrumentKindLabel(item.kind)} · {item.isin || item.ticker || "—"}
+                  {itemCcy !== "INR" ? ` · ${itemCcy}` : ""}
                 </div>
               </div>
               {item.latest_price && (
                 <span className="font-mono-figure text-xs text-accent shrink-0">
-                  {privacy ? "₹ •••••" : `₹${Number(item.latest_price).toFixed(2)}`}
+                  {privacy ? `${itemSym} •••••` : `${itemSym}${Number(item.latest_price).toFixed(2)}`}
                 </span>
               )}
             </button>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -536,6 +569,9 @@ export const ManualEventPanel: React.FC<ManualEventPanelProps> = ({
           accounts={accounts}
           mForm={mForm}
           lockedDeposit={!!prefill?.fixedDeposit}
+          lockedCurrency={Boolean(
+            prefill?.instrumentId != null || prefill?.duplicate != null || prefill?.fixedDeposit
+          )}
           setMForm={setMForm}
           customPanMode={customPanMode}
           setCustomPanMode={setCustomPanMode}

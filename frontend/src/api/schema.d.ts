@@ -470,6 +470,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/instruments/{instrument_id}/price": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Manual Instrument Price
+         * @description Save a hand-entered closing price for a holding in its own currency (#332).
+         */
+        put: operations["put_manual_instrument_price_api_instruments__instrument_id__price_put"];
+        post?: never;
+        /**
+         * Remove Manual Instrument Price
+         * @description Delete a hand-entered closing price for a holding on `as_of` (#332).
+         */
+        delete: operations["remove_manual_instrument_price_api_instruments__instrument_id__price_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/nps/summary": {
         parameters: {
             query?: never;
@@ -4959,6 +4983,32 @@ export interface components {
             /** Fees */
             fees: string;
             /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Fx Rate */
+            fx_rate?: string | null;
+            /** Fx Date */
+            fx_date?: string | null;
+            /** Fx Source */
+            fx_source?: string | null;
+            /** Inr Amount */
+            inr_amount?: string | null;
+            /** Fx Missing Date */
+            fx_missing_date?: string | null;
+            /**
+             * Fx Not Fetched
+             * @default false
+             */
+            fx_not_fetched: boolean;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
+            /**
              * Settled Quantity
              * @description Units of a depository row that existing broker trades settle (they add no units).
              * @default 0.0000
@@ -5088,6 +5138,21 @@ export interface components {
              * @description Plain ASCII decimal sent by the client, up to 15 integer digits and 8 decimal places. A value numerically equal to the stored one counts as not sent.
              */
             fees?: string | null;
+            /**
+             * Foreign Tax Withheld
+             * @description Foreign tax withheld on a DIVIDEND in the row's currency; empty string clears it.
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Date foreign tax was withheld on a DIVIDEND (YYYY-MM-DD); empty string clears it.
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Country that withheld tax on a DIVIDEND (e.g. 'US'); empty string clears it.
+             */
+            dividend_tax_country?: string | null;
             /**
              * Employee Amount
              * @description Employee share of an EPF CONTRIBUTION. Left out: unchanged; empty string clears it. Together with employer_amount it must add up to the event's total amount.
@@ -5936,6 +6001,12 @@ export interface components {
             kind: string;
             /** Bucket */
             bucket: string;
+            /**
+             * Currency
+             * @description Native currency of the instrument (for example 'INR' or 'USD').
+             * @default INR
+             */
+            currency: string;
             /** Fd Reference Masked */
             fd_reference_masked?: string | null;
             /** Amc */
@@ -5966,6 +6037,11 @@ export interface components {
             /** Price Date */
             price_date: string | null;
             /**
+             * Fx Rate
+             * @description Exchange rate (INR per 1 unit of native currency) used to convert this foreign holding's value to rupees.
+             */
+            fx_rate?: string | null;
+            /**
              * Fx Rate Date
              * @description Date of the exchange rate used to convert a foreign holding's value to rupees.
              */
@@ -5974,12 +6050,12 @@ export interface components {
             price_source: string | null;
             /**
              * Market Value
-             * @description Market value when a price is available; None for a holding with no price.
+             * @description Market value in INR when a price is available; None for a holding with no price.
              */
             market_value: string | null;
             /**
              * Day Change
-             * @description Day change from the feed previous close, or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
+             * @description Day change in INR from the feed previous close (for foreign holdings, each session's close is converted at that session's own FX rate), or for funds from the previous stored NAV on a different date at most 5 calendar days earlier; None when unavailable.
              */
             day_change: string | null;
             /** Day Change Pct */
@@ -5988,6 +6064,56 @@ export interface components {
             unrealized_gain: string | null;
             /** Unrealized Gain Pct */
             unrealized_gain_pct: string | null;
+            /**
+             * Native Avg Cost
+             * @description Average cost per unit in the instrument's native currency (foreign holdings only).
+             */
+            native_avg_cost?: string | null;
+            /**
+             * Native Cost Basis
+             * @description Total cost basis in the instrument's native currency (foreign holdings only).
+             */
+            native_cost_basis?: string | null;
+            /**
+             * Native Latest Price
+             * @description Latest closing price in the instrument's native currency (foreign holdings only).
+             */
+            native_latest_price?: string | null;
+            /**
+             * Native Market Value
+             * @description Market value in the instrument's native currency (foreign holdings only).
+             */
+            native_market_value?: string | null;
+            /**
+             * Native Day Change
+             * @description Day change in the instrument's native currency (foreign holdings only).
+             */
+            native_day_change?: string | null;
+            /**
+             * Native Day Change Pct
+             * @description Day change percentage in the instrument's native currency (foreign holdings only).
+             */
+            native_day_change_pct?: string | null;
+            /**
+             * Native Unrealized Gain
+             * @description Unrealized gain in the instrument's native currency (foreign holdings only).
+             */
+            native_unrealized_gain?: string | null;
+            /**
+             * Native Unrealized Gain Pct
+             * @description Unrealized gain percentage in the instrument's native currency (foreign holdings only).
+             */
+            native_unrealized_gain_pct?: string | null;
+            /**
+             * Share Gain Inr
+             * @description Part of INR unrealized gain from the share's own price movement at the current FX rate.
+             */
+            share_gain_inr?: string | null;
+            /**
+             * Fx Gain Inr
+             * @description Part of INR unrealized gain from currency movement (`unrealized_gain - share_gain_inr`).
+             */
+            fx_gain_inr?: string | null;
             /** Xirr Pct */
             xirr_pct: string | null;
             /** Xirr Annualised */
@@ -6300,6 +6426,19 @@ export interface components {
             owner_pan: string | null;
             /** Amount */
             amount: string | null;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Native Amount */
+            native_amount?: string | null;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
             /**
              * Taxable Amount
              * @description None when the EPF tax-year split is not recorded.
@@ -6682,6 +6821,12 @@ export interface components {
             name: string;
             /** Plan Type */
             plan_type: string | null;
+            /**
+             * Currency
+             * @description Native currency of the instrument (for example 'INR' or 'USD').
+             * @default INR
+             */
+            currency: string;
             /** Latest Price */
             latest_price?: string | null;
         };
@@ -6942,6 +7087,27 @@ export interface components {
             /** Trade Date */
             trade_date: string;
             /**
+             * Currency
+             * @description ISO currency code for this share and entry (defaults to 'INR'; supported: 'INR', 'USD').
+             * @default INR
+             */
+            currency: string;
+            /**
+             * Foreign Tax Withheld
+             * @description Optional foreign tax withheld on a DIVIDEND in the entry's currency (<= gross amount).
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Optional date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD).
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Optional country that withheld tax on a DIVIDEND (e.g. 'US').
+             */
+            dividend_tax_country?: string | null;
+            /**
              * More Dates
              * @description Further dates to add the same entry on, such as a monthly contribution. Only for a CONTRIBUTION or INTEREST of an EPF, a PPF or a fixed deposit. All dates are saved, or none.
              */
@@ -7064,6 +7230,32 @@ export interface components {
             as_of: string;
             /** Rate */
             rate: string;
+        };
+        /** ManualPriceRequest */
+        ManualPriceRequest: {
+            /**
+             * As Of
+             * @description Price date as YYYY-MM-DD (not after today).
+             */
+            as_of: string;
+            /**
+             * Price
+             * @description Closing price in the instrument's own currency as a plain decimal string.
+             */
+            price: string;
+        };
+        /** ManualPriceResponse */
+        ManualPriceResponse: {
+            /** Instrument Id */
+            instrument_id: number;
+            /** As Of */
+            as_of: string;
+            /** Price */
+            price: string;
+            /** Currency */
+            currency: string;
+            /** Source */
+            source: string;
         };
         /** MappingQuestionsDto */
         MappingQuestionsDto: {
@@ -8574,6 +8766,21 @@ export interface components {
              */
             currency: string;
             /**
+             * Foreign Tax Withheld
+             * @description Foreign tax withheld on a DIVIDEND in the row's currency, when recorded.
+             */
+            foreign_tax_withheld?: string | null;
+            /**
+             * Dividend Tax Date
+             * @description Date foreign tax was withheld or paid on a DIVIDEND (YYYY-MM-DD), when recorded.
+             */
+            dividend_tax_date?: string | null;
+            /**
+             * Dividend Tax Country
+             * @description Country that withheld tax on a DIVIDEND (e.g. 'US'), when recorded.
+             */
+            dividend_tax_country?: string | null;
+            /**
              * Employee Amount
              * @description Employee share of an EPF contribution, when recorded.
              */
@@ -9510,6 +9717,32 @@ export interface components {
             amount: string;
             /** Fees */
             fees: string;
+            /**
+             * Currency
+             * @default INR
+             */
+            currency: string;
+            /** Fx Rate */
+            fx_rate?: string | null;
+            /** Fx Date */
+            fx_date?: string | null;
+            /** Fx Source */
+            fx_source?: string | null;
+            /** Inr Amount */
+            inr_amount?: string | null;
+            /** Fx Missing Date */
+            fx_missing_date?: string | null;
+            /**
+             * Fx Not Fetched
+             * @default false
+             */
+            fx_not_fetched: boolean;
+            /** Foreign Tax Withheld */
+            foreign_tax_withheld?: string | null;
+            /** Dividend Tax Date */
+            dividend_tax_date?: string | null;
+            /** Dividend Tax Country */
+            dividend_tax_country?: string | null;
         };
         /** ReviewStatementPreviewDto */
         ReviewStatementPreviewDto: {
@@ -11535,6 +11768,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RemoveInstrumentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_manual_instrument_price_api_instruments__instrument_id__price_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualPriceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualPriceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_manual_instrument_price_api_instruments__instrument_id__price_delete: {
+        parameters: {
+            query: {
+                as_of: string;
+            };
+            header?: never;
+            path: {
+                instrument_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

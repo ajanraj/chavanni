@@ -488,6 +488,7 @@ def test_valuation_uses_valuation_date_fx_after_splits_and_preserves_both_dates(
     with write_tx(conn):
         acc = _add_account(conn)
         inst = _add_instrument(conn)
+        _add_fx(conn, "2024-01-11", "79.00")
         _add_fx(conn, "2024-01-12", "80.00")
         _add_fx(conn, "2024-01-15", "82.00")
         _add_event(
@@ -513,7 +514,8 @@ def test_valuation_uses_valuation_date_fx_after_splits_and_preserves_both_dates(
     assert fri_h.market_value == Decimal("80000.00")
     assert fri_h.price_date == date(2024, 1, 12)
     assert fri_h.fx_rate_date == date(2024, 1, 12)
-    assert fri_h.day_change is None
+    # Session-matched day change (#332): 10 * ($100 * 80 - $99 * 79) = ₹1,790.00
+    assert fri_h.day_change == Decimal("1790.00")
 
     # Monday: same Friday $100 price, converted at Monday's 82.00 rate -> ₹8,200/share.
     assert mon_h.latest_price == Decimal("8200.00")
@@ -1414,7 +1416,8 @@ def test_merger_and_demerger_inherit_currency_refuse_mismatch_and_keep_missing_f
     assert target_row["currency"] == "USD"
     assert created > 0
 
-    # A subsequent USD trade on the newly created target succeeds under the currency trigger.
+    # A subsequent USD trade on the newly created target succeeds under the currency trigger,
+    # and the 1:2 merger preserves fractional 0.5 USD shares while carrying cost_fx_missing_date!
     with write_tx(conn):
         _add_event(
             conn,
@@ -1427,15 +1430,27 @@ def test_merger_and_demerger_inherit_currency_refuse_mismatch_and_keep_missing_f
             amount="400",
             currency="USD",
         )
+        _add_fx(conn, "2024-06-20", "83.00")
+        _add_event(
+            conn,
+            account_id=acc,
+            instrument_id=int(target_row["id"]),
+            event_type="SELL",
+            trade_date="2024-06-20",
+            quantity="0.5",
+            price="210",
+            amount="105",
+            currency="USD",
+        )
 
-    # The <1 share merger cash-out on the 2019-06-15 lot must preserve cost_fx_missing_date!
     ledger = load_ledger(conn, as_of=date(2024, 7, 1), basis="book")
     rep = replay_lots(ledger)
     assert len(rep.closed_matches) == 1
+    assert rep.closed_matches[0].units == Decimal("0.5")
     assert rep.closed_matches[0].cost_fx_missing_date == date(2019, 6, 15)
     gains = realized_gains(ledger, "2024-25", PAN_A, replay=rep)
     assert any(
-        r.instrument_id == usd_src
+        r.instrument_id == int(target_row["id"])
         and FX_RATE_MISSING in r.reasons
         and r.fx_missing_date == date(2019, 6, 15)
         for r in gains.incomplete_rows

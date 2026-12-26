@@ -50,6 +50,7 @@ from chavanni.core.ledger.models import (
     CashBalanceState,
     ClosedLotMatch,
     CorporateAction,
+    ForeignHoldingBreakdown,
     FyInterestSplit,
     HoldingSummary,
     ImportCoverage,
@@ -1099,6 +1100,7 @@ def load_ledger(
             SELECT * FROM prices WHERE as_of <= ?{price_where_sql}
             ORDER BY instrument_id ASC, as_of ASC,
                      CASE source
+                         WHEN 'manual' THEN 4
                          WHEN 'amfi_nav' THEN 3
                          WHEN 'nse_bhavcopy' THEN 3
                          WHEN 'bse_bhavcopy' THEN 3
@@ -1428,6 +1430,9 @@ def load_ledger(
             eid: _convert_event_to_inr(ev, basis=effective_basis, fx_store=fx_store)
             for eid, ev in settled.remainders.items()
         }
+    from chavanni.core.feeds.lookups import per_holding_lookups_enabled
+
+    lookups_enabled = per_holding_lookups_enabled(conn)
     ledger = Ledger(
         as_of=effective_as_of,
         pans=pans,
@@ -1476,6 +1481,7 @@ def load_ledger(
         basis=effective_basis,
         fx_store=fx_store,
         has_foreign_currency=has_foreign_currency,
+        per_holding_lookups_enabled=lookups_enabled,
     )
     # For a linked share the holding panel's value belongs to the ISIN it had on 31 Jan 2018.
     for survivor in survivors:
@@ -1676,6 +1682,19 @@ _UNIT_PART = Decimal("1E-18")
 # Shares and ETFs are credited whole shares; funds keep fractions of a unit.
 # See docs/tax-rules.md#corporate-actions-and-transfers (bonus) and #25.
 BONUS_WHOLE_UNIT_KINDS = frozenset({"equity", "etf"})
+
+
+def uses_whole_units(
+    instrument_or_kind: Instrument | str | None, currency: str = "INR"
+) -> bool:
+    """Whether bonuses/mergers/demergers floor units to whole shares (Indian INR shares/ETFs only)."""
+    if isinstance(instrument_or_kind, Instrument):
+        kind = instrument_or_kind.effective_kind
+        ccy = normalize_currency(instrument_or_kind.currency)
+    else:
+        kind = str(instrument_or_kind or "")
+        ccy = normalize_currency(currency)
+    return kind in BONUS_WHOLE_UNIT_KINDS and ccy == "INR"
 SHARE_CORPORATE_ACTION_KINDS = frozenset({"MERGER", "DEMERGER"})
 def is_statement_share_credit_event(ev: LedgerEvent) -> bool:
     """A statement credit of a new company that a merger/demerger action may explain."""
@@ -1869,8 +1888,10 @@ BONUS_ROUNDING_TOLERANCE = Decimal("1e-12")
 BONUS_RELATIVE_TOLERANCE = Decimal("1e-24")
 
 
-def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple[Decimal, Decimal]:
-    """(credited, dropped) units for `scaled / den` new units: whole shares for shares and ETFs.
+def _bonus_amounts(
+    scaled: Decimal, den: Decimal, whole_units: bool | str
+) -> tuple[Decimal, Decimal]:
+    """(credited, dropped) units for `scaled / den` new units: whole shares for Indian shares/ETFs.
 
     One function for replay, preview and dropped fractions. Exact arithmetic can drift by the
     last digits of a repeating split/consolidation (10 x 1/3 x 3 is 9.999...); a quotient
@@ -1880,10 +1901,13 @@ def _bonus_amounts(scaled: Decimal, den: Decimal, instrument_kind: str) -> tuple
     """
     if den <= ZERO or scaled <= ZERO:
         return ZERO, ZERO
+    round_whole = (
+        whole_units if isinstance(whole_units, bool) else whole_units in BONUS_WHOLE_UNIT_KINDS
+    )
     with localcontext() as ctx:
         ctx.prec = max(60, scaled.adjusted() - den.adjusted() + 44)
         quotient = scaled / den
-        if instrument_kind in BONUS_WHOLE_UNIT_KINDS:
+        if round_whole:
             nearest = quotient.to_integral_value(rounding=ROUND_HALF_UP)
             tolerance = max(BONUS_ROUNDING_TOLERANCE, nearest * BONUS_RELATIVE_TOLERANCE)
             if abs(quotient - nearest) <= tolerance:
@@ -1934,7 +1958,7 @@ def _split_scale_between(
 
 def _inverse_opening_actions(
     actions: Sequence[CorporateAction],
-    kind: str,
+    whole_units: bool,
     units: Decimal,
     acq_date: date,
     day: date,
@@ -1974,7 +1998,7 @@ def _inverse_opening_actions(
             continue
         num = Fraction(ca.ratio_num)
         den = Fraction(ca.ratio_den)
-        if kind in BONUS_WHOLE_UNIT_KINDS:
+        if whole_units:
             if total.denominator != 1:
                 return None
             after = total.numerator
@@ -2040,17 +2064,17 @@ class _PendingBonus:
 
 
 def _credited_with_brokers(
-    scaled: Decimal, den: Decimal, instrument_kind: str, broker_fraction: Decimal
+    scaled: Decimal, den: Decimal, whole_units: bool, broker_fraction: Decimal
 ) -> tuple[Decimal, Decimal, Decimal]:
     """(exact, credited, dropped) units of one account for `scaled / den` new units.
 
     The company rounds a demat's whole holding, with what its brokers bought. `broker_fraction` is
     what their part of it leaves out: together with this account's part it can make one more share.
     """
-    credited, dropped = _bonus_amounts(scaled, den, instrument_kind)
+    credited, dropped = _bonus_amounts(scaled, den, whole_units)
     exact = credited + dropped
     if broker_fraction > ZERO:
-        credited = _bonus_amounts(scaled + broker_fraction * den, den, instrument_kind)[0]
+        credited = _bonus_amounts(scaled + broker_fraction * den, den, whole_units)[0]
         dropped = max(ZERO, exact - credited)
     return exact, credited, dropped
 
@@ -2058,18 +2082,18 @@ def _credited_with_brokers(
 def _round_pending_with_brokers(
     awaiting_credit: dict[tuple[int, int], _PendingBonus],
     rounded_with: Mapping[int, Sequence[int]],
-    instrument_kind: str,
+    whole_units: bool,
     effects: list[BonusEffect],
 ) -> None:
     """Round every bonus still due to a demat again, together with its brokers' parts."""
     for (action_id, aid), pending in list(awaiting_credit.items()):
         parts = [awaiting_credit.get((action_id, bid)) for bid in rounded_with.get(aid, ())]
         fraction = sum(
-            (_bonus_amounts(p.scaled, p.den, instrument_kind)[1] for p in parts if p is not None),
+            (_bonus_amounts(p.scaled, p.den, whole_units)[1] for p in parts if p is not None),
             ZERO,
         )
         exact, credited, dropped = _credited_with_brokers(
-            pending.scaled, pending.den, instrument_kind, fraction
+            pending.scaled, pending.den, whole_units, fraction
         )
         if credited == pending.effect.credited_units:
             continue
@@ -2084,7 +2108,7 @@ def _rescale_pending(
     awaiting_credit: dict[tuple[int, int], _PendingBonus],
     account_id: int,
     split: CorporateAction,
-    instrument_kind: str,
+    whole_units: bool,
     effects: list[BonusEffect],
 ) -> None:
     """A split (or consolidation) scales the bonus still waiting to be credited to one account.
@@ -2102,7 +2126,7 @@ def _rescale_pending(
             continue
         scaled = pending.scaled * split.ratio_num
         den = pending.den * split.ratio_den
-        credited, dropped = _bonus_amounts(scaled, den, instrument_kind)
+        credited, dropped = _bonus_amounts(scaled, den, whole_units)
         effect = replace(
             pending.effect,
             exact_units=credited + dropped,
@@ -2117,7 +2141,7 @@ def _bonus_effect(
     lots: deque[OpenLot],
     ca: CorporateAction,
     account_id: int,
-    instrument_kind: str,
+    whole_units: bool,
     broker_fraction: Decimal = ZERO,
 ) -> BonusEffect | None:
     """What a bonus gives one account, worked out from its lots held before the ex-date.
@@ -2131,7 +2155,7 @@ def _bonus_effect(
     if held <= ZERO and broker_fraction < ONE:
         return None
     exact, credited, dropped = _credited_with_brokers(
-        held * ca.ratio_num, ca.ratio_den, instrument_kind, broker_fraction
+        held * ca.ratio_num, ca.ratio_den, whole_units, broker_fraction
     )
     has_allotment = ca.allotment_date is not None
     return BonusEffect(
@@ -2345,7 +2369,7 @@ def _share_out_units(eligible: Sequence[OpenLot], credited: Decimal) -> dict[int
 def _share_units_for_account(
     lots: Sequence[OpenLot],
     ca: CorporateAction,
-    target_kind: str,
+    whole_units: bool,
     broker_fraction: Decimal = ZERO,
 ) -> tuple[Decimal, Decimal | None]:
     """(units credited to the account, fraction left out as cash, not counted)."""
@@ -2357,9 +2381,9 @@ def _share_units_for_account(
     with localcontext() as ctx:
         ctx.prec = 60
         scaled = total_old * ca.ratio_num
-    if target_kind in BONUS_WHOLE_UNIT_KINDS:
+    if whole_units:
         _exact, credited, dropped = _credited_with_brokers(
-            scaled, ca.ratio_den, target_kind, broker_fraction
+            scaled, ca.ratio_den, True, broker_fraction
         )
         return credited, (dropped if dropped > ZERO else None)
     with localcontext() as ctx:
@@ -2432,10 +2456,13 @@ def _apply_share_transition(
         if ca.stored_instrument_id is not None
         else int(source_instrument_id)
     )
+    target_whole = (
+        uses_whole_units(target_inst) if target_inst is not None else uses_whole_units(target_kind)
+    )
     if ca.action_kind == "MERGER":
         units_before = sum((lot.remaining_units for lot in eligible), ZERO)
         cost_before = sum((lot.cost_with_fees for lot in eligible), ZERO)
-        credited, dropped = _share_units_for_account(eligible, ca, target_kind, broker_fraction)
+        credited, dropped = _share_units_for_account(eligible, ca, target_whole, broker_fraction)
         fraction_note = _fraction_note(dropped, "merger") if dropped else None
         if credited <= ZERO:
             # Less than one new share: close the old lots at the effective date with an unknown
@@ -2577,7 +2604,7 @@ def _apply_share_transition(
     new_fraction = ONE - pct
     units_before = sum((lot.remaining_units for lot in eligible), ZERO)
     cost_before = sum((lot.cost_with_fees for lot in eligible), ZERO)
-    credited, dropped = _share_units_for_account(eligible, ca, target_kind, broker_fraction)
+    credited, dropped = _share_units_for_account(eligible, ca, target_whole, broker_fraction)
     fraction_note = _fraction_note(dropped, "demerger") if dropped else None
     if credited <= ZERO:
         # Less than one new share: the parent keeps the whole cost; the action says so.
@@ -2742,7 +2769,7 @@ def _convert_pending_bonus_on_merger(
     as old-company shares that no longer exist.
     """
     target_inst = ledger.instruments.get(target_id)
-    target_kind = target_inst.effective_kind if target_inst is not None else "equity"
+    target_whole = uses_whole_units(target_inst) if target_inst is not None else True
     for key, pending in list(awaiting_credit.items()):
         if key[1] != account_id:
             continue
@@ -2752,7 +2779,7 @@ def _convert_pending_bonus_on_merger(
         exact, converted, dropped = _credited_with_brokers(
             effect.credited_units * ca.ratio_num,
             ca.ratio_den,
-            target_kind,
+            target_whole,
             broker_fractions.get(effect.action_id, ZERO),
         )
         awaiting_credit.pop(key, None)
@@ -2838,7 +2865,7 @@ def _joint_credit(
     were never sold.
     """
     target = ledger.instruments.get(ca.new_instrument_id)
-    kind = target.effective_kind if target is not None else "equity"
+    target_whole = uses_whole_units(target) if target is not None else True
     held = {
         aid: [
             lot
@@ -2850,16 +2877,16 @@ def _joint_credit(
     credited: dict[int, Decimal] = {}
     left_out: dict[int, Decimal] = {}
     for bid in broker_ids:
-        credited[bid], dropped = _share_units_for_account(held[bid], ca, kind)
+        credited[bid], dropped = _share_units_for_account(held[bid], ca, target_whole)
         left_out[bid] = dropped or ZERO
     due: dict[int, Decimal] = defaultdict(lambda: ZERO)
     for (action_id, aid), pending in awaiting_credit.items():
         if aid in left_out:
             due[action_id] += _bonus_amounts(
-                pending.effect.credited_units * ca.ratio_num, ca.ratio_den, kind
+                pending.effect.credited_units * ca.ratio_num, ca.ratio_den, target_whole
             )[1]
     fraction = sum(left_out.values(), ZERO)
-    credited[demat_id] = _share_units_for_account(held[demat_id], ca, kind, fraction)[0]
+    credited[demat_id] = _share_units_for_account(held[demat_id], ca, target_whole, fraction)[0]
     receiver = demat_id
     if credited[demat_id] <= ZERO and broker_ids:
         receiver = max(broker_ids, key=credited.__getitem__)
@@ -2970,6 +2997,16 @@ def _run_action_step(
     split_units = (
         _split_lot_units(pools, lots_by_acc, ca) if ca.action_kind == "SPLIT" else {}
     )
+    source_inst = (
+        ledger.instruments.get(source_instrument_id)
+        if (ledger is not None and source_instrument_id is not None)
+        else None
+    )
+    inst_whole = (
+        uses_whole_units(source_inst)
+        if source_inst is not None
+        else uses_whole_units(instrument_kind)
+    )
     for aid in account_ids:
         if ca.action_kind != "BONUS":
             before_split = ZERO
@@ -2996,7 +3033,7 @@ def _run_action_step(
                     if after_split > ZERO:
                         key = (ca.id, aid)
                         split_credit_units[key] = split_credit_units.get(key, ZERO) + after_split
-                _rescale_pending(awaiting_credit, aid, ca, instrument_kind, effects)
+                _rescale_pending(awaiting_credit, aid, ca, inst_whole, effects)
             elif ca.action_kind == "DEMERGER":
                 _scale_pending_demerger(awaiting_credit, aid, ca, effects)
         elif step.phase == "credit":
@@ -3019,14 +3056,14 @@ def _run_action_step(
                 )
         else:
             broker_parts = [
-                _bonus_effect(lots_by_acc[bid], ca, bid, instrument_kind)
+                _bonus_effect(lots_by_acc[bid], ca, bid, inst_whole)
                 for bid in rounded_with.get(aid, ())
             ]
             effect = _bonus_effect(
                 lots_by_acc[aid],
                 ca,
                 aid,
-                instrument_kind,
+                inst_whole,
                 sum((part.dropped_units for part in broker_parts if part is not None), ZERO),
             )
             if effect is None:
@@ -3054,7 +3091,7 @@ def _run_action_step(
                     ),
                 )
     if rounded_with and ca.action_kind == "SPLIT":
-        _round_pending_with_brokers(awaiting_credit, rounded_with, instrument_kind, effects)
+        _round_pending_with_brokers(awaiting_credit, rounded_with, inst_whole, effects)
 
 
 def _run_action_step_guarded(
@@ -5641,9 +5678,13 @@ def _split_opening_bonus_lots(
         if other.account_id == aid and acq_date < other.trade_date <= ev.trade_date:
             if abs(other.quantity) > ZERO:
                 return unverified()
+    inst_obj = ledger.instruments.get(instrument_id)
+    inst_whole = (
+        uses_whole_units(inst_obj) if inst_obj is not None else uses_whole_units(instrument_kind)
+    )
     plan = _inverse_opening_actions(
         actions,
-        instrument_kind,
+        inst_whole,
         opening_added,
         acq_date,
         ev.trade_date,
@@ -5678,7 +5719,7 @@ def _split_opening_bonus_lots(
         credited_pre, dropped = _bonus_amounts(
             before_units * ca.ratio_num,
             ca.ratio_den,
-            instrument_kind,
+            inst_whole,
         )
         effect_idx = next(
             (
@@ -8450,7 +8491,6 @@ def _simple_link_outcomes(
     live_events, account_ids, same_day_remainders, bonus_actions = prepared
     account_rank = {aid: i for i, aid in enumerate(account_ids)}
     instrument_id = next(iter(instruments))
-    instrument_kind = ledger.instruments[instrument_id].effective_kind
     with localcontext() as ctx:
         ctx.prec = 60
         group_of: dict[int, tuple[str, int]] = {}
@@ -8493,7 +8533,9 @@ def _simple_link_outcomes(
                     if held <= ZERO:
                         continue
                     credited, _dropped = _bonus_amounts(
-                        held * ca.ratio_num, ca.ratio_den, instrument_kind
+                        held * ca.ratio_num,
+                        ca.ratio_den,
+                        uses_whole_units(ledger.instruments[next(iter(instruments))]),
                     )
                     if credited > ZERO:
                         queues[aid].append(
@@ -9313,8 +9355,6 @@ def _convert_price_point(
     fx = fx_store.lookup(pt_ccy, fx_target) if fx_store is not None else None
     if fx is None:
         return None, fx_target
-    # Foreign day-change is deferred to #332 (needs session-matched prev_close FX); keep None here
-    # so day change shows `—` rather than mixing rupees and native dollars.
     return (
         replace(
             adj,
@@ -9326,6 +9366,7 @@ def _convert_price_point(
             fx_requested_date=fx_target,
             fx_source=fx.source,
             native_price=adj.price,
+            native_prev_close=adj.prev_close,
             native_currency=pt_ccy,
         ),
         None,
@@ -10025,7 +10066,7 @@ def compute_holdings(
         pending_due_on = min((e.credited_on for e in pending_effects), default=None)
         pending_note = pending_bonus_summary(
             pending_effects,
-            whole_units=inst.effective_kind in BONUS_WHOLE_UNIT_KINDS,
+            whole_units=uses_whole_units(inst),
         ) if pending_units > ZERO else None
 
         own_left = returns_left_out(
@@ -10324,7 +10365,49 @@ def compute_holdings(
             # previous close; without it there is no day change (an older stored price could be
             # from before a split or bonus, or a hand-entered/statement price).
             is_fund = inst.effective_kind == "mutual_fund" or display_pt.source == "amfi_nav"
-            if is_fund:
+            inst_native_ccy = normalize_currency(inst.currency)
+            if (
+                ledger.basis == LEDGER_BASIS_BOOK
+                and inst_native_ccy != "INR"
+                and not is_fund
+            ):
+                # Foreign day change converts each session's close at that session's own FX rate
+                # (#332): price(P) * fx(P) - prev_close_adj * fx(P_prev).
+                if (
+                    display_pt.native_prev_close is not None
+                    and display_pt.native_prev_close > ZERO
+                    and display_pt.native_price is not None
+                    and ledger.fx_store is not None
+                ):
+                    # Find P_prev only among stored rows from the same feed source so a typed
+                    # weekend price never picks the wrong session's FX rate.
+                    prev_session_d: date | None = None
+                    for cand in reversed(ledger.prices_by_inst.get(inst_id, ())):
+                        if cand.as_of >= display_pt.as_of:
+                            continue
+                        if cand.source != display_pt.source:
+                            continue
+                        if (display_pt.as_of - cand.as_of).days <= DAY_CHANGE_MAX_PREVIOUS_DAYS:
+                            prev_session_d = cand.as_of
+                        break
+                    if prev_session_d is None:
+                        prev_session_d = display_pt.as_of - timedelta(days=1)
+                    fx_curr = ledger.fx_store.lookup(inst_native_ccy, display_pt.as_of)
+                    fx_prev = ledger.fx_store.lookup(inst_native_ccy, prev_session_d)
+                    if fx_curr is not None and fx_prev is not None:
+                        ex_mult = _ex_date_prev_close_multiplier(ledger, inst_id, display_pt.as_of)
+                        nat_prev = (
+                            display_pt.native_prev_close / ex_mult
+                            if ex_mult > ZERO
+                            else display_pt.native_prev_close
+                        )
+                        inr_curr = display_pt.native_price * fx_curr.rate
+                        inr_prev = nat_prev * fx_prev.rate
+                        if inr_prev > ZERO:
+                            prev_price = inr_prev
+                            day_chg = (inr_curr - inr_prev) * valued_units
+                            day_chg_pct = (inr_curr - inr_prev) / inr_prev * HUNDRED
+            elif is_fund:
                 prev_pt = previous_distinct_price(ledger, inst_id, display_pt)
                 if prev_pt is not None and prev_pt.price > ZERO:
                     prev_price = prev_pt.price
@@ -10333,7 +10416,10 @@ def compute_holdings(
                 prev_price = (
                     display_pt.prev_close / ex_mult if ex_mult > ZERO else display_pt.prev_close
                 )
-            if prev_price is not None:
+            if (
+                prev_price is not None
+                and day_chg is None
+            ):
                 day_chg = (display_pt.price - prev_price) * valued_units
                 day_chg_pct = (display_pt.price - prev_price) / prev_price * HUNDRED
 
@@ -10440,6 +10526,75 @@ def compute_holdings(
 
     results.sort(key=lambda h: (h.market_value if h.market_value is not None else ZERO), reverse=True)
     return results
+
+
+def foreign_holding_breakdowns(
+    book_ledger: Ledger,
+    native_ledger: Ledger | None,
+    book_holdings: list[HoldingSummary],
+    *,
+    native_replay: ReplayResult | None = None,
+    pan: str | None = None,
+    bucket: str | None = None,
+) -> dict[int, ForeignHoldingBreakdown]:
+    """Join book-basis and native-basis holdings to produce USD figures and INR gain split (#332).
+
+    Shared by the web API and MCP so both emit identical native amounts and paisa-exact gain
+    splits (`share_gain_inr + fx_gain_inr == to_paisa(unrealized_gain)`).
+    """
+    if native_ledger is None or not book_ledger.has_foreign_currency or not book_holdings:
+        return {}
+    foreign_book = [
+        h
+        for h in book_holdings
+        if (inst := book_ledger.instruments.get(h.instrument_id)) is not None
+        and normalize_currency(inst.currency) != "INR"
+    ]
+    if not foreign_book:
+        return {}
+    native_holdings = compute_holdings(
+        native_ledger,
+        native_replay,
+        pan=pan,
+        bucket=bucket,
+    )
+    nat_by_id = {h.instrument_id: h for h in native_holdings}
+    out: dict[int, ForeignHoldingBreakdown] = {}
+    for bh in foreign_book:
+        nh = nat_by_id.get(bh.instrument_id)
+        if nh is None:
+            continue
+        inst = book_ledger.instruments[bh.instrument_id]
+        nat_ccy = normalize_currency(inst.currency)
+        share_inr: Decimal | None = None
+        fx_inr: Decimal | None = None
+        if (
+            bh.cost_known
+            and nh.cost_known
+            and bh.market_value is not None
+            and bh.tax_cost_basis is not None
+            and bh.unrealized_gain is not None
+            and bh.fx_rate is not None
+            and nh.market_value is not None
+            and nh.tax_cost_basis is not None
+        ):
+            total_inr = to_paisa(bh.unrealized_gain)
+            share_inr = to_paisa((nh.market_value - nh.tax_cost_basis) * bh.fx_rate)
+            fx_inr = total_inr - share_inr
+        out[bh.instrument_id] = ForeignHoldingBreakdown(
+            native_currency=nat_ccy,
+            native_avg_cost=nh.avg_cost,
+            native_cost_basis=nh.cost_basis,
+            native_latest_price=nh.latest_price,
+            native_market_value=nh.market_value,
+            native_day_change=nh.day_change,
+            native_day_change_pct=nh.day_change_pct,
+            native_unrealized_gain=nh.unrealized_gain,
+            native_unrealized_gain_pct=nh.unrealized_gain_pct,
+            share_gain_inr=share_inr,
+            fx_gain_inr=fx_inr,
+        )
+    return out
 
 
 def compute_reconcile(

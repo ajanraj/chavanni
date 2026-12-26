@@ -1418,12 +1418,26 @@ def create_ext_read_service(
         conn = _open_ro()
         try:
             ledger = _ledger(conn, eff_date)
+            native_ledger = (
+                load_ledger(conn, as_of=eff_date, basis="native")
+                if ledger.has_foreign_currency
+                else None
+            )
             staleness = _staleness_limits(conn, get_cfg())
         finally:
             conn.close()
         eff_pan = _resolve_pan(ledger, pan)
         rep = replay_lots(ledger)
         hs = compute_holdings(ledger, rep, pan=eff_pan, bucket=bucket)
+        from chavanni.core.ledger.engine import foreign_holding_breakdowns
+
+        foreign_map = foreign_holding_breakdowns(
+            ledger,
+            native_ledger,
+            hs,
+            pan=eff_pan,
+            bucket=bucket,
+        )
         rec_rows = compute_reconcile(ledger, pan=eff_pan, bucket=bucket)
         holdings_left_out = returns_left_out(ledger, rep, pan=eff_pan, bucket=bucket)
         scope_left = holdings_left_out.reasons
@@ -1465,6 +1479,66 @@ def create_ext_read_service(
                 **summary_fields,
             }
 
+        def _foreign_fields(h) -> dict[str, str | None]:
+            inst = ledger.instruments.get(h.instrument_id)
+            ccy = str(inst.currency or "INR").strip().upper() if inst is not None else "INR"
+            fb = foreign_map.get(h.instrument_id)
+            return {
+                "currency": ccy,
+                "fx_rate": f"{h.fx_rate:.4f}" if h.fx_rate is not None else None,
+                "fx_rate_date": h.fx_rate_date.isoformat() if h.fx_rate_date else None,
+                "native_avg_cost": (
+                    f"{fb.native_avg_cost:.4f}"
+                    if fb is not None and fb.native_avg_cost is not None
+                    else None
+                ),
+                "native_cost_basis": (
+                    f"{to_paisa(fb.native_cost_basis):.2f}"
+                    if fb is not None and fb.native_cost_basis is not None
+                    else None
+                ),
+                "native_latest_price": (
+                    f"{to_paisa(fb.native_latest_price):.2f}"
+                    if fb is not None and fb.native_latest_price is not None
+                    else None
+                ),
+                "native_market_value": (
+                    f"{to_paisa(fb.native_market_value):.2f}"
+                    if fb is not None and fb.native_market_value is not None
+                    else None
+                ),
+                "native_day_change": (
+                    f"{to_paisa(fb.native_day_change):.2f}"
+                    if fb is not None and fb.native_day_change is not None
+                    else None
+                ),
+                "native_day_change_pct": (
+                    f"{fb.native_day_change_pct:.1f}"
+                    if fb is not None and fb.native_day_change_pct is not None
+                    else None
+                ),
+                "native_unrealized_gain": (
+                    f"{to_paisa(fb.native_unrealized_gain):.2f}"
+                    if fb is not None and fb.native_unrealized_gain is not None
+                    else None
+                ),
+                "native_unrealized_gain_pct": (
+                    f"{fb.native_unrealized_gain_pct:.1f}"
+                    if fb is not None and fb.native_unrealized_gain_pct is not None
+                    else None
+                ),
+                "share_gain_inr": (
+                    f"{fb.share_gain_inr:.2f}"
+                    if fb is not None and fb.share_gain_inr is not None
+                    else None
+                ),
+                "fx_gain_inr": (
+                    f"{fb.fx_gain_inr:.2f}"
+                    if fb is not None and fb.fx_gain_inr is not None
+                    else None
+                ),
+            }
+
         rows = [
             {
                 "instrument_id": h.instrument_id,
@@ -1472,6 +1546,7 @@ def create_ext_read_service(
                 "isin": h.isin,
                 "kind": h.kind,
                 "bucket": h.bucket,
+                **_foreign_fields(h),
                 **_fd_fields(h),
                 "amc": h.amc,
                 "category": h.category,
@@ -1890,6 +1965,19 @@ def create_ext_read_service(
                     "employer_amount": _exact_detail_amount(raw_detail, EPF_EMPLOYER_KEY),
                     "voluntary_amount": _exact_detail_amount(raw_detail, "voluntary_amount"),
                     "taxable_corpus": _exact_detail_amount(raw_detail, EPF_TAXABLE_CORPUS_KEY),
+                    "foreign_tax_withheld": _exact_detail_amount(
+                        raw_detail, "foreign_tax_withheld"
+                    ),
+                    "dividend_tax_date": (
+                        str(raw_detail.get("dividend_tax_date"))
+                        if raw_detail.get("dividend_tax_date")
+                        else None
+                    ),
+                    "dividend_tax_country": (
+                        str(raw_detail.get("dividend_tax_country"))
+                        if raw_detail.get("dividend_tax_country")
+                        else None
+                    ),
                     "nps_charge": bool(raw_detail.get("nps_charge")),
                     "nps_scheme_change": nps_sc,
                     "nps_change_id": (
@@ -2610,6 +2698,17 @@ def create_ext_read_service(
                     "trade_date": e.trade_date.isoformat(),
                     "event_type": e.event_type,
                     "instrument_name": e.instrument_name,
+                    "currency": e.currency,
+                    "native_amount": (
+                        None if e.native_amount is None else f"{to_paisa(e.native_amount):.2f}"
+                    ),
+                    "foreign_tax_withheld": (
+                        None
+                        if e.foreign_tax_withheld is None
+                        else f"{to_paisa(e.foreign_tax_withheld):.2f}"
+                    ),
+                    "dividend_tax_date": e.dividend_tax_date,
+                    "dividend_tax_country": e.dividend_tax_country,
                     "amount": None if e.amount is None else f"{to_paisa(e.amount):.2f}",
                     "taxable_amount": (
                         None if e.taxable_amount is None else f"{to_paisa(e.taxable_amount):.2f}"

@@ -5,7 +5,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 ## [Unreleased]
 
 ### Added
-- **Exchange rates:** daily USD → INR rates from State Bank of India's TT buying rate (via `sbi-fx-ratekeeper`, with a bundled copy and manual overrides in **Settings → Sync & Backups**), ready for upcoming foreign-currency share support. The download runs only when your ledger has a foreign-currency trade.
+- **US prices & dollar holding detail:** daily US closing prices via Yahoo Finance (behind **Per-holding price lookups**), hand-entered closing prices for any stock, ETF, mutual fund, or SGB, dollar price/cost/value/day-change figures and share-price vs. rupee (FX) gain split on foreign holdings, and a sample US share in Sample Data mode.
+- **Foreign-currency trades:** record USD shares, trades, fractional quantities, and dividends (with foreign tax withheld, tax date, and country) via **Add transaction**, Chavanni CSV, and `statement-v1` (MCP and connected apps). **Inbox** previews show the original amount, SBI exchange rate with its date, and rupee equivalent; returns use cash received after withholding; and foreign-currency dividends and sales stay out of Indian tax totals ("work this out by hand") until foreign-share tax rules land.
+- **Exchange rates:** daily USD → INR rates from State Bank of India's TT buying rate (via `sbi-fx-ratekeeper`, with a bundled copy and manual overrides in **Settings → Sync & Backups**), downloaded only when your ledger has a foreign-currency trade.
 - **NPS:** Import a scheme change from several schemes into one, even when the credit arrives up to 30 days later, by [Himanshu Garg](https://github.com/himanshugarg574) (#370).
 
 ### Changed
@@ -23,6 +25,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Column matching:** headings such as "Unit Price" and "NAV per unit" are now suggested as the price, not the quantity, by [AjanRaj](https://github.com/ajanraj) (#357).
 - **Summary:** hovering over a long sector name in Top Sectors shows its full name and amount, not a cut-off name and ₹0, by [AjanRaj](https://github.com/ajanraj) (#359).
 - **Holdings:** a warning that a bonus doesn't match the statement now shows only on that share, not on every holding, by [AjanRaj](https://github.com/ajanraj) (#395).
+- **Linux:** the sign-in page opens in your default web browser, not in the app set for `.html` files, by [jains99](https://github.com/jains99) (#352).
 
 Other contributors: [AjanRaj](https://github.com/ajanraj) (#388)
 

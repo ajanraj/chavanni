@@ -66,6 +66,10 @@ function opensValueForm(q: QualityLike): boolean {
   return holdingFixIn(new URLSearchParams((q.link_path ?? "").split("?")[1] ?? "")) === "value";
 }
 
+function opensPriceForm(q: QualityLike): boolean {
+  return holdingFixIn(new URLSearchParams((q.link_path ?? "").split("?")[1] ?? "")) === "price";
+}
+
 function onlyAccount(detail: HoldingDetailResponse): number | null {
   const ids = new Set(detail.lots.map((l) => l.account_id));
   return ids.size === 1 ? [...ids][0] : null;
@@ -123,6 +127,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     employee_amount: "",
     employer_amount: "",
     taxable_corpus: "",
+    foreign_tax_withheld: "",
+    dividend_tax_date: "",
+    dividend_tax_country: "",
   });
   const [confirmDeleteEvId, setConfirmDeleteEvId] = useState<number | null>(null);
   const [costEntryEvId, setCostEntryEvId] = useState<number | null>(null);
@@ -144,7 +151,9 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
   const [panelBonusCreditDate, setPanelBonusCreditDate] = useState<string | null>(null);
   const taxClassRef = useRef<HTMLDivElement | null>(null);
   const fmvRef = useRef<HTMLDivElement | null>(null);
+  const priceRef = useRef<HTMLDivElement | null>(null);
   const [fmvEditSignal, setFmvEditSignal] = useState(0);
+  const [priceEditSignal, setPriceEditSignal] = useState(0);
 
   useEffect(() => {
     setEditingEvId(null);
@@ -179,6 +188,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       setCostEntryEvId(entryMissingCost(detail));
     } else if (openFix === "value") {
       onEnterValue(detail.holding, onlyAccount(detail));
+    } else if (openFix === "price") {
+      setCostEntryEvId(null);
+      priceRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      setPriceEditSignal((n) => n + 1);
     } else {
       setCostEntryEvId(null);
       fmvRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -209,6 +222,7 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
       return entryMissingCost(detail) !== null;
     }
     if (opensValueForm(q)) return true;
+    if (opensPriceForm(q)) return true;
     if (codes.has("classification_guessed")) {
       return detail.holding.kind === "mutual_fund" || detail.holding.kind === "etf";
     }
@@ -243,6 +257,14 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
     }
     if (opensValueForm(q)) {
       onEnterValue(detail.holding, onlyAccount(detail));
+      return true;
+    }
+    if (opensPriceForm(q)) {
+      setMutErr(null);
+      setEditingEvId(null);
+      setCostEntryEvId(null);
+      priceRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+      setPriceEditSignal((n) => n + 1);
       return true;
     }
     if (codes.has("classification_guessed")) {
@@ -321,6 +343,8 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
             taxClassRef={taxClassRef}
             fmvRef={fmvRef}
             fmvEditSignal={fmvEditSignal}
+            priceRef={priceRef}
+            priceEditSignal={priceEditSignal}
             onSgbDetailsChanged={onSgbDetailsChanged}
             onTaxClassChanged={onTaxClassChanged}
             onFmvChanged={onFmvChanged}
@@ -350,7 +374,10 @@ export const HoldingDetailPanel: React.FC<HoldingDetailPanelProps> = ({
               detail.holding.kind === "etf" ||
               detail.holding.kind === "mutual_fund"
             }
-            wholeUnits={detail.holding.kind === "equity" || detail.holding.kind === "etf"}
+            wholeUnits={
+              (detail.holding.kind === "equity" || detail.holding.kind === "etf") &&
+              (detail.holding.currency || "INR").toUpperCase() === "INR"
+            }
             allotmentLeadDays={allotmentLeadDays}
             selectedPan={selectedPan}
             privacy={privacy}

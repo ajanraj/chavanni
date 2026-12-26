@@ -106,7 +106,8 @@ def _corporate_action_dtos(
     effects: Sequence[BonusEffect],
 ) -> list[CorporateActionDto]:
     """The instrument's saved actions with what each bonus did per account (only `pan`'s, if given)."""
-    whole = corp_actions.is_whole_unit_kind(ledger.instruments[instrument_id].effective_kind)
+    inst_obj = ledger.instruments[instrument_id]
+    whole = corp_actions.is_whole_unit_kind(inst_obj.effective_kind, inst_obj.currency)
     by_action: dict[int, list[CorporateActionEffectDto]] = defaultdict(list)
     for effect in effects:
         if effect.instrument_id != instrument_id:
@@ -443,6 +444,14 @@ def _display_event_amount(ev: LedgerEvent) -> Decimal:
 def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
     acc = ledger.accounts[ev.account_id]
     inst = ledger.instruments[ev.instrument_id]
+    raw_detail = ev.raw_detail if isinstance(ev.raw_detail, dict) else {}
+    raw_withheld = raw_detail.get("foreign_tax_withheld")
+    withheld_str: str | None = None
+    if raw_withheld not in (None, ""):
+        try:
+            withheld_str = format_event_decimal(Decimal(str(raw_withheld)), 2)
+        except Exception:
+            withheld_str = str(raw_withheld)
     return RecentEventDto(
         id=ev.id,
         trade_date=ev.trade_date.isoformat(),
@@ -457,6 +466,17 @@ def _event_dto(ledger: Ledger, ev: LedgerEvent) -> RecentEventDto:
         amount=format_event_decimal(_display_event_amount(ev), 2),
         fees=format_event_decimal(ev.raw_fees, 2),
         currency=ev.raw_currency,
+        foreign_tax_withheld=withheld_str,
+        dividend_tax_date=(
+            str(raw_detail["dividend_tax_date"])
+            if raw_detail.get("dividend_tax_date")
+            else None
+        ),
+        dividend_tax_country=(
+            str(raw_detail["dividend_tax_country"])
+            if raw_detail.get("dividend_tax_country")
+            else None
+        ),
         source_kind=ev.source_kind,
         **_event_quality(ledger, ev),
         **_statement_fields(ev),
@@ -638,6 +658,7 @@ def _holding_dto(
     staleness_days=None,
     left_out=None,
     event_breakdown_map=None,
+    foreign_breakdown=None,
 ) -> HoldingDto:
     inst = ledger.instruments.get(h.instrument_id)
     xirr_reasons = list(h.xirr_left_out_reasons)
@@ -655,6 +676,7 @@ def _holding_dto(
                 code for code in xirr_reasons if code != CORPORATE_ACTION_SIDE
             ]
             xirr_note = left_out_note(xirr_reasons)
+    fb = foreign_breakdown
     return HoldingDto(
         instrument_id=h.instrument_id,
         fd_reference_masked=(
@@ -667,6 +689,7 @@ def _holding_dto(
         name=h.name,
         kind=h.kind,
         bucket=h.bucket,
+        currency=inst.currency if inst is not None else "INR",
         amc=h.amc,
         category=h.category,
         sub_category=h.sub_category,
@@ -679,6 +702,7 @@ def _holding_dto(
         cost_basis=_s(h.cost_basis),
         latest_price=_s(h.latest_price),
         price_date=h.price_date.isoformat() if h.price_date else None,
+        fx_rate=_s(getattr(h, "fx_rate", None), 4),
         fx_rate_date=h.fx_rate_date.isoformat() if getattr(h, "fx_rate_date", None) else None,
         price_source=h.price_source,
         market_value=_s(h.market_value),
@@ -686,6 +710,18 @@ def _holding_dto(
         day_change_pct=_s(h.day_change_pct, 1),
         unrealized_gain=_s(h.unrealized_gain),
         unrealized_gain_pct=_s(h.unrealized_gain_pct, 1),
+        native_avg_cost=_s(fb.native_avg_cost) if fb is not None else None,
+        native_cost_basis=_s(fb.native_cost_basis) if fb is not None else None,
+        native_latest_price=_s(fb.native_latest_price) if fb is not None else None,
+        native_market_value=_s(fb.native_market_value) if fb is not None else None,
+        native_day_change=_s(fb.native_day_change) if fb is not None else None,
+        native_day_change_pct=_s(fb.native_day_change_pct, 1) if fb is not None else None,
+        native_unrealized_gain=_s(fb.native_unrealized_gain) if fb is not None else None,
+        native_unrealized_gain_pct=(
+            _s(fb.native_unrealized_gain_pct, 1) if fb is not None else None
+        ),
+        share_gain_inr=_s(fb.share_gain_inr) if fb is not None else None,
+        fx_gain_inr=_s(fb.fx_gain_inr) if fb is not None else None,
         xirr_pct=_s(h.xirr_pct, 1),
         xirr_annualised=h.xirr_annualised,
         xirr_left_out_reasons=xirr_reasons,
