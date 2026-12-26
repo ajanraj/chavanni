@@ -621,6 +621,27 @@ def test_import_preview_links_multiple_rows_and_shows_the_same_mismatch_note_as_
         conn.close()
 
 
+@pytest.mark.parametrize("other_share_has_bonus", [False, True])
+def test_bonus_on_shares_the_ledger_did_not_hold_is_noted_only_on_that_share(
+    world: World, other_share_has_bonus: bool
+) -> None:
+    inst = world.instrument()
+    other = world.instrument(name="Beta Ltd", isin="INE000B01019")
+    world.buy(world.acc_a, other, "2025-04-01", "10", "1000")
+    if other_share_has_bonus:
+        _action(world, other)
+    # No purchase before the ex-date, so the saved bonus gives this account nothing.
+    _action(world, inst)
+    _bonus_credit(world, world.acc_a, inst, "2025-06-01", "100")
+
+    with world.client() as client:
+        detail = client.get(f"/api/holdings/{inst}").json()
+        other_detail = client.get(f"/api/holdings/{other}").json()
+    (note,) = detail["bonus_credit_notes"]
+    assert "this bonus gives 0 shares, while the statement credits 100 shares" in note
+    assert other_detail["bonus_credit_notes"] == []
+
+
 # ---------------------------------------------------------------------------------------
 # Undo import and delete bonus in any order
 # ---------------------------------------------------------------------------------------
