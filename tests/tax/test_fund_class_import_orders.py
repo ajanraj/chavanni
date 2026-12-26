@@ -291,7 +291,11 @@ def test_amfi_plan_replaces_only_a_guessed_plan(tmp_path: Path) -> None:
     funds = [
         ("HDFC Flexi Cap Fund - Growth", "INF179K01608", "101762", "regular"),
         # AMFI's row says Regular, but the statement says Direct.
-        ("HSBC Liquid Fund - Growth Direct Plan", "INF336L01CC8", "120038", "direct"),
+        ("Sample Liquid Fund - Growth Direct Plan", "INF666M01JA1", "990001", "direct"),
+        # AMFI's row says both Regular and Direct, and the statement shortens Direct.
+        ("HSBC Liquid Fund - Dir - Growth", "INF336L01CC8", "120038", "direct"),
+        # "Direct" in a longer option is how the payout is made, not the plan.
+        ("Kotak Flexi Cap Fund - Payout", "INF174K01351", "112089", "regular"),
         # AMFI's Plan column is blank.
         ("UTI Credit Risk Fund - Regular Plan", "INF789F1ARF0", "148242", "regular"),
         # The statement's AMFI code belongs to the Direct plan.
@@ -309,6 +313,9 @@ def test_amfi_plan_replaces_only_a_guessed_plan(tmp_path: Path) -> None:
         raw_text=(
             "Open Ended Schemes(Equity Scheme - Flexi Cap Fund)\n\nTest Mutual Fund\n"
             "101762;INF179K01608;-;HDFC Flexi Cap Fund;Regular Plan;Growth Option;2000.0000;17-Dec-2026\n"
+            "990001;INF666M01JA1;-;Sample Liquid Fund;Regular Plan;Growth;100.0000;17-Dec-2026\n"
+            "112089;INF174K01351;-;Kotak Flexi Cap Fund;Regular Plan;"
+            "Payout of Income Distribution cum capital withdrawal option- Direct;50.0000;17-Dec-2026\n"
             "120038;INF336L01CC8;-;HSBC Liquid Fund;Regular Plan;Direct;2881.8187;17-Dec-2026\n"
             "148242;INF789F1ARF0;-;UTI - Credit Risk Fund (Segregated - 06032020);;;1.0000;17-Dec-2026\n"
             "134026;INF789FC1HC5;-;UTI Banking & PSU Debt Fund;Direct Plan;Monthly IDCW;13.9355;17-Dec-2026\n"

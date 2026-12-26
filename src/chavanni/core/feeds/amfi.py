@@ -150,7 +150,9 @@ def parse_nav_all(
             date_str = parts[7]
             plan_low = plan_col.lower()
             opt_low = option_col.lower()
-            if "regular" in plan_low:
+            if "regular" in plan_low and opt_low == "direct":
+                plan_type = None  # the row contradicts itself: AMFI lists HSBC Liquid Fund Direct so
+            elif "regular" in plan_low:
                 plan_type = "regular"
             elif "direct" in plan_low:
                 plan_type = "direct"
