@@ -256,6 +256,57 @@ describe("InboxReviewTab", () => {
     expect(await row("Demo Shares")).toContain("12.5 units");
   });
 
+  it("names the account of a statement that adds nothing new", async () => {
+    const item = {
+      id: 7,
+      kind: "statement",
+      state: "pending",
+      producer: "mcp_token:2",
+      producer_label: "Submitter",
+      title: "Sent twice",
+      summary: "1 event",
+      source_count: 1,
+      created_at: new Date(2026, 0, 10).toISOString(),
+      updated_at: new Date(2026, 0, 10).toISOString(),
+      sources: [],
+      filename: null,
+    };
+    mockApiJson.mockImplementation(async (url: string) => {
+      if (url.startsWith("/api/review-items?state=all"))
+        return { items: [item], pending_count: 1, review_queue_version: "v1" };
+      if (url === "/api/review-items/7") return item;
+      return {
+        item_id: 7,
+        kind: "statement",
+        statement_preview: {
+          unconfirmed_accounts: [],
+          new_count: 0,
+          conflict_count: 1,
+          diff_events: [
+            {
+              row_index: 0,
+              status: "conflict",
+              conflicting_event_id: 3,
+              account_label: "Demo Broker · 42",
+              instrument_kind: "equity",
+              instrument_name: "Demo Shares",
+              event_type: "BUY",
+              trade_date: "2024-04-05",
+              quantity: "12",
+              amount: "1200.00",
+              currency: "INR",
+            },
+          ],
+          warnings: [],
+        },
+      };
+    });
+    render(<InboxReviewTab pans={PANS} privacy={false} />);
+    expect((await screen.findByText("Demo Shares")).closest("li")!.textContent).toContain(
+      "Demo Broker · 42"
+    );
+  });
+
   it("shows Transcribed by an agent badge and out-of-scope PAN warning on statement items", async () => {
     const item = {
       id: 7,
@@ -623,9 +674,12 @@ describe("InboxReviewTab", () => {
     render(<InboxReviewTab pans={PANS} privacy={false} />);
     await screen.findByRole("heading", { name: "First item" });
     fireEvent.click(screen.getByRole("button", { name: /Second item/ }));
+    // The first request is still on the screen, so its button must not act while the second loads.
+    expect(screen.getByRole("button", { name: "Reopen" })).toHaveProperty("disabled", true);
     fireEvent.click(screen.getByRole("button", { name: /First item/ }));
     await act(async () => sendSecond(second));
     expect(screen.getByRole("heading", { name: "First item" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reopen" })).toHaveProperty("disabled", false);
     expect(screen.queryByRole("heading", { name: "Second item" })).toBeNull();
   });
 
@@ -674,6 +728,24 @@ describe("InboxReviewTab", () => {
 
       act(() => window.history.back());
       await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    });
+
+    it("closes a request that leaves the queue instead of opening another in its place", async () => {
+      let items = [second, first];
+      mockApiJson.mockImplementation(async (url: string) => {
+        if (url.startsWith("/api/review-items?state=all"))
+          return { items, pending_count: 0, review_queue_version: "v1" };
+        return url === "/api/review-items/1" ? first : second;
+      });
+      const { rerender } = render(<InboxReviewTab pans={PANS} privacy={false} reviewQueueVersion="v1" />);
+      fireEvent.click(await screen.findByRole("button", { name: /Second item/ }));
+      await screen.findByRole("heading", { name: "Second item" });
+
+      items = [first];
+      rerender(<InboxReviewTab pans={PANS} privacy={false} reviewQueueVersion="v2" />);
+      await screen.findByText("The request you had open is no longer in the queue.");
+      expect(screen.queryByRole("complementary")).toBeNull();
+      expect(window.history.state).toBeNull();
     });
 
     it("never shows the request opened before while the next one loads", async () => {

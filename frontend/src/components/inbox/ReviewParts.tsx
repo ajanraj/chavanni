@@ -29,17 +29,24 @@ export const RequestTitle: React.FC<{
     if (!room) return;
     for (const size of fit ? TITLE_SIZES : TITLE_SIZES.slice(0, 2)) {
       text.dataset.size = size;
-      if (text.offsetHeight <= room) break;
+      if (text.offsetHeight <= room + 1) break;
     }
   };
   const chooseRef = useRef(choose);
   chooseRef.current = choose;
-  useLayoutEffect(() => chooseRef.current(), [fit, children]);
-  // Fit again when the window or the typeface changes.
+  const fitted = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const text = words.current?.textContent ?? "";
+    if (fitted.current === text) return;
+    fitted.current = text;
+    chooseRef.current();
+  });
+  // Fit again when the window, the theme or the typeface changes.
   useLayoutEffect(() => {
     if (!slot.current || typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(() => chooseRef.current());
     watch.observe(slot.current);
+    if (words.current) watch.observe(words.current);
     void document.fonts?.ready.then(() => chooseRef.current());
     return () => watch.disconnect();
   }, [fit]);
@@ -162,6 +169,7 @@ export const TextWithLinks: React.FC<{ text: string }> = ({ text }) => (
 );
 
 export const RequestRow: React.FC<{
+  id: number;
   icon: React.ReactNode;
   name: string;
   fullName: string;
@@ -170,10 +178,11 @@ export const RequestRow: React.FC<{
   meta?: React.ReactNode;
   /** Set for a finished request, which gets one small line: "Applied 27 Dec". */
   settled?: string;
-}> = ({ icon, name, fullName, selected, onSelect, meta, settled }) => (
+}> = ({ id, icon, name, fullName, selected, onSelect, meta, settled }) => (
   <li>
     <button
       type="button"
+      data-request={id}
       onClick={onSelect}
       aria-current={selected ? "true" : undefined}
       className={cx(
@@ -207,21 +216,20 @@ export const FigureRow: React.FC<{
   off?: boolean;
   children?: React.ReactNode;
 }> = ({ name, meta, changes = [], figures, tick, off = false, children }) => {
-  const Words = tick ? "label" : "div";
   return (
     <li
       className="rv-part rv-row"
       style={{ "--rv-lines": Math.max(changes.length, 1) } as React.CSSProperties}
     >
-      <Words className={cx("rv-words", Boolean(tick) && "cursor-pointer")}>
-        {tick && <span className="rv-tick flex h-[1.375rem] items-center">{tick}</span>}
+      <div className="rv-words">
+        {tick && <label className="rv-tick flex cursor-pointer items-center">{tick}</label>}
         <span className="block min-w-0">
           <span className={cx("block text-md font-semibold wrap-anywhere", off && "text-ink-muted")}>
             {name}
           </span>
           {meta && <span className="block text-sm text-ink-muted">{meta}</span>}
         </span>
-      </Words>
+      </div>
       {changes.length > 0 && <FieldChanges changes={changes} off={off} />}
       {figures && <div className={cx("rv-block", off && "opacity-60")}>{figures}</div>}
       {children && <div className="space-y-1 pt-0.5 text-sm">{children}</div>}

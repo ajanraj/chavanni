@@ -148,11 +148,10 @@ export const HoldingImpactList: React.FC<{
   currentOnly?: boolean;
   /** What the screen already says about the change. An ISIN printed there isn't repeated. */
   saidAbove?: string;
-}> = ({ impacts, privacy, currentOnly = false, saidAbove = "" }) => {
-  // The holding is named above, so each row is named by its account.
-  const named =
-    impacts.every((o) => o.instrument_name === impacts[0]?.instrument_name) &&
-    saidAbove.includes(impacts[0]?.instrument_name ?? "\0");
+  /** The holding the title names. Rows about it are named by their account. */
+  namedAbove?: string;
+}> = ({ impacts, privacy, currentOnly = false, saidAbove = "", namedAbove }) => {
+  const named = impacts.every((o) => o.instrument_name === namedAbove);
   const sameName = (imp: HoldingImpactDto) =>
     impacts.some((o) => o.instrument_name === imp.instrument_name && o.isin !== imp.isin);
   return (

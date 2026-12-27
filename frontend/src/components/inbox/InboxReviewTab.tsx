@@ -29,7 +29,6 @@ import {
   Callout,
   Card,
   Checkbox,
-  IconButton,
   Input,
   NativeSelect,
 } from "../ui";
@@ -193,7 +192,9 @@ const InboxReviewTab: React.FC<{
   const [items, setItems] = useState<ReviewItemSummaryDto[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(cameFrom.current);
+  const [selectedId, setSelectedId] = useState<number | null>(
+    () => openInHistory() ?? cameFrom.current
+  );
   const selectedIdRef = useRef(selectedId);
   selectedIdRef.current = selectedId;
   const [detail, setDetail] = useState<ReviewItemDetailDto | null>(null);
@@ -213,7 +214,9 @@ const InboxReviewTab: React.FC<{
   onQueueStatusRef.current = onQueueStatus;
   const detailRef = useRef<HTMLDivElement>(null);
   const oneAtATime = useMediaQuery(ONE_AT_A_TIME);
-  const [opened, setOpened] = useState(cameFrom.current !== null);
+  const [opened, setOpened] = useState(() => openInHistory() !== null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const goneRef = useRef(false);
 
   const loadList = useCallback(async () => {
     const reqId = ++listReqSeqRef.current;
@@ -224,6 +227,15 @@ const InboxReviewTab: React.FC<{
       setListError(null);
       setItems(res.items);
       onQueueStatusRef.current?.(res.pending_count, res.review_queue_version);
+      const open = selectedIdRef.current;
+      if (open !== null && !res.items.some((it) => it.id === open)) {
+        // Never swap another request in under the owner's finger.
+        goneRef.current = true;
+        setOpened(false);
+        if (openInHistory() !== null) window.history.replaceState(null, "");
+        setDone(null);
+        setError("The request you had open is no longer in the queue.");
+      }
       setSelectedId((prev) => {
         if (prev !== null && res.items.some((it) => it.id === prev)) return prev;
         const firstPending = res.items.find((it) => it.state === "pending");
@@ -286,6 +298,7 @@ const InboxReviewTab: React.FC<{
           setPasswordRequired(true);
         }
         setPreview(null);
+        setDetail((prev) => (prev?.id === itemId ? prev : null));
         if (needsColumnsMatched(err)) setColumnsMessage(msg);
         else setError(msg);
       } finally {
@@ -298,8 +311,10 @@ const InboxReviewTab: React.FC<{
   );
 
   useEffect(() => {
+    const keepError = goneRef.current;
+    goneRef.current = false;
     if (selectedId !== null) {
-      void loadDetailAndPreview(selectedId);
+      void loadDetailAndPreview(selectedId, undefined, { keepError });
     } else {
       setDetail(null);
       setPreview(null);
@@ -324,6 +339,7 @@ const InboxReviewTab: React.FC<{
   const selectItem = (id: number) => {
     setSelectedId(id);
     if (!oneAtATime) return;
+    setDone(null);
     setOpened(true);
     // So that the browser's Back closes the request.
     if (openInHistory() === null) window.history.pushState({ reviewItem: id }, "");
@@ -333,6 +349,26 @@ const InboxReviewTab: React.FC<{
     if (openInHistory() !== null) window.history.back();
     else setOpened(false);
   };
+
+  // A wide window has room for both, so nothing is open over the list any more.
+  useEffect(() => {
+    if (oneAtATime || !opened) return;
+    setOpened(false);
+    if (openInHistory() !== null) window.history.replaceState(null, "");
+  }, [oneAtATime, opened]);
+
+  // An approved request's row has moved, so the panel can't give the focus back to it.
+  const wasOpened = useRef(opened);
+  useEffect(() => {
+    const closed = wasOpened.current && !opened;
+    wasOpened.current = opened;
+    if (!closed) return;
+    const timer = window.setTimeout(() => {
+      if (document.activeElement !== document.body) return;
+      listRef.current?.querySelector<HTMLElement>(`[data-request="${selectedIdRef.current}"]`)?.focus();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [opened]);
 
   useEffect(() => {
     const onPop = () => {
@@ -613,7 +649,11 @@ const InboxReviewTab: React.FC<{
   const missingForeignRupees = Boolean(
     stmtPrev?.foreign_isin_rupee_confirmation_needed && !confirmForeignRupees
   );
+  const arrived = detail?.id === selectedId;
+  // The buttons act on the request shown, so they wait until it is the one selected.
+  const idle = busyAction === null && arrived;
   const canApprove =
+    arrived &&
     detail?.state === "pending" &&
     preview !== null &&
     !loadingDetail &&
@@ -659,6 +699,7 @@ const InboxReviewTab: React.FC<{
 
   const stmtRows = stmtPrev?.diff_events ?? [];
   const stmtAccounts = new Set(stmtRows.map((r) => r.account_label));
+  const accountInHeading = Number(stmtPrev?.new_count) > 0 && stmtAccounts.size === 1;
   const stmtCounts = stmtPrev
     ? [
         stmtPrev.duplicate_count > 0 &&
@@ -724,7 +765,6 @@ const InboxReviewTab: React.FC<{
 
   const overList = oneAtATime && opened;
   const place = pendingItems.findIndex((it) => it.id === selectedId) + 1;
-  const arrived = detail?.id === selectedId;
 
   const rememberWhereFrom = (e: React.MouseEvent) => {
     const link = (e.target as Element).closest("a");
@@ -754,15 +794,18 @@ const InboxReviewTab: React.FC<{
     <div className={cx("rv-actions", overList && "rv-actions-foot")}>
       {detail.state === "pending" && (
         <>
-          <IconButton
-            label="Refresh preview"
-            disabled={busyAction !== null}
+          <Button
+            variant="ghost"
+            aria-label="Refresh preview"
+            icon={<RefreshCw />}
+            loading={busyAction === "preview"}
+            disabled={!idle}
             onClick={() => void refreshPreview()}
           >
-            <RefreshCw />
-          </IconButton>
+            Refresh
+          </Button>
           <Button
-            disabled={busyAction !== null}
+            disabled={!idle}
             onClick={() => void handleReject()}
           >
             {busyAction === "reject"
@@ -795,7 +838,7 @@ const InboxReviewTab: React.FC<{
         <Button
           className="rv-main-action"
           icon={<Undo2 />}
-          disabled={busyAction !== null}
+          disabled={!idle}
           onClick={() => void handleUndo()}
         >
           {busyAction === "undo" ? "Undoing…" : "Undo"}
@@ -807,7 +850,7 @@ const InboxReviewTab: React.FC<{
         <Button
           className="rv-main-action"
           icon={<RotateCcw />}
-          disabled={busyAction !== null}
+          disabled={!idle}
           onClick={() => void handleReopen()}
         >
           {busyAction === "reopen" ? "Reopening…" : "Reopen"}
@@ -852,7 +895,7 @@ const InboxReviewTab: React.FC<{
       ) : (
         <div className="grid grid-cols-1 gap-y-8 lg:grid-cols-[min(36%,26rem)_minmax(0,1fr)]">
           {/* Queue list */}
-          <div className="rv-list min-w-0 content-start gap-y-6 lg:pr-4">
+          <div ref={listRef} className="rv-list min-w-0 content-start gap-y-6 lg:pr-4">
             <h2 className="sr-only">Requests</h2>
             <section aria-label="Pending review items" className="gap-y-1.5">
               <div className="rv-list-full px-3">
@@ -866,6 +909,7 @@ const InboxReviewTab: React.FC<{
                   return (
                     <RequestRow
                       key={it.id}
+                      id={it.id}
                       icon={<RequestIcon item={it} />}
                       name={own?.company ?? title}
                       fullName={title}
@@ -908,6 +952,7 @@ const InboxReviewTab: React.FC<{
                     return (
                       <RequestRow
                         key={it.id}
+                        id={it.id}
                         icon={<RequestIcon item={it} />}
                         name={own ? `${own.company} · ${own.action}` : title}
                         fullName={`${title} · ${requestKind(it)} from ${it.producer_label}, ${dayAndTime(it.resolved_at || it.updated_at)}`}
@@ -928,10 +973,10 @@ const InboxReviewTab: React.FC<{
             title={place > 0 ? `Request ${place} of ${pendingItems.length}` : "Resolved request"}
             onClose={closeRequest}
             footer={
-              (error || done || (arrived && actions)) && (
+              arrived && (
                 <>
                   {messages}
-                  {arrived && actions}
+                  {actions}
                 </>
               )
             }
@@ -939,7 +984,7 @@ const InboxReviewTab: React.FC<{
             paneRef={detailRef}
           >
             {oneAtATime && !arrived ? (
-              !error && <p className="rv-late text-base text-ink-muted">Loading…</p>
+              error ? messages : <p className="rv-late text-base text-ink-muted">Loading…</p>
             ) : !detail ? null : (
               <div
                 ref={sheetRef}
@@ -1410,7 +1455,8 @@ const InboxReviewTab: React.FC<{
                           impacts={csPrev.account_impacts ?? []}
                           privacy={privacy}
                           currentOnly={detail.needs_details}
-                          saidAbove={[ownTitle?.company, ...shownOps.map((op) => op.description)].join(" ")}
+                          namedAbove={ownTitle?.company}
+                          saidAbove={shownOps.map((op) => op.description).join(" ")}
                         />
                       </section>
                     )}
@@ -1816,7 +1862,7 @@ const InboxReviewTab: React.FC<{
                         {stmtPrev.new_count === 0
                           ? "Adds no transactions"
                           : `Adds ${stmtPrev.new_count} transaction${stmtPrev.new_count === 1 ? "" : "s"}`}
-                        {stmtPrev.new_count > 0 && stmtAccounts.size === 1 && ` to ${[...stmtAccounts][0]}`}
+                        {accountInHeading && ` to ${[...stmtAccounts][0]}`}
                         {stmtCounts.length > 0 && (
                           <span className="text-ink-muted"> · {stmtCounts.join(" · ")}</span>
                         )}
@@ -1848,7 +1894,7 @@ const InboxReviewTab: React.FC<{
                               <>
                                 {ev.instrument_name && `${eventTypeLabel(ev.event_type)} on `}
                                 {formatDayMonth(ev.trade_date)}
-                                {stmtAccounts.size > 1 && ` · ${ev.account_label}`}
+                                {!accountInHeading && ` · ${ev.account_label}`}
                                 {ev.isin && (
                                   <>
                                     {" · "}
