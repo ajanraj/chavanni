@@ -376,13 +376,14 @@ test("a long field of a proposed edit wraps on a 360px phone, in every theme", a
     await page.setViewportSize({ width: 360, height: 800 });
     await signInWithCreateSession(phone, page.context());
     await page.goto(`${phone.url}/#inbox`);
+    await page.getByRole("tab", { name: /To review/ }).click();
+    await page.getByRole("button", { name: /RSU employer value/ }).click();
     const failures: string[] = [];
+    // A reload keeps the request open.
     for (const look of ["passbook", "graphite", "contrast", "quartz", "glaze", "lime", "sodium"]) {
       await page.evaluate((l) => localStorage.setItem("chavanni_look", l), look);
       await page.reload();
       await expect(page.locator("html")).toHaveAttribute("data-look", look);
-      await page.getByRole("tab", { name: /To review/ }).click();
-      await page.getByRole("button", { name: /RSU employer value/ }).click();
       const edits = page.getByRole("region", { name: "Proposed edits" });
       await expect(edits.getByText("Employer tax per share")).toBeVisible();
       const privacy = page.getByRole("button", { name: /^(Privacy|Masked)/ }).first();
