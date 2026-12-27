@@ -23,6 +23,11 @@ describe("InboxReviewTab", () => {
   beforeEach(() => {
     mockApiJson.mockReset();
   });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    // A request left open is remembered in the browser history.
+    window.history.replaceState(null, "", "/");
+  });
 
   it("hands a file with unknown columns to the Import tab instead of offering Approve", async () => {
     const item = {
@@ -701,7 +706,6 @@ describe("InboxReviewTab", () => {
     const [first, second] = [item(1, "First item"), item(2, "Second item")];
 
     beforeEach(() => {
-      window.history.replaceState(null, "", "/");
       vi.stubGlobal("matchMedia", (query: string) => ({
         matches: query.includes("max-width"),
         media: query,
@@ -709,7 +713,6 @@ describe("InboxReviewTab", () => {
         removeEventListener: () => {},
       }));
     });
-    afterEach(() => vi.unstubAllGlobals());
 
     it("opens a request over the list only when it is tapped, and Back closes it", async () => {
       mockApiJson.mockImplementation(async (url: string) => {
