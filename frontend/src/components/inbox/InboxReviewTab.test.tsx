@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
 import InboxReviewTab from "./InboxReviewTab";
 
@@ -251,10 +251,9 @@ describe("InboxReviewTab", () => {
     });
 
     render(<InboxReviewTab pans={PANS} privacy={true} />);
-    const quantity = async (name: string) =>
-      (await screen.findByText(name)).closest("tr")!.cells[5].textContent;
-    expect(await quantity("Demo PPF")).toBe("—");
-    expect(await quantity("Demo Shares")).toBe("12.5");
+    const row = async (name: string) => (await screen.findByText(name)).closest("li")!.textContent;
+    expect(await row("Demo PPF")).not.toMatch(/units|1,?50,?000/);
+    expect(await row("Demo Shares")).toContain("12.5 units");
   });
 
   it("shows Transcribed by an agent badge and out-of-scope PAN warning on statement items", async () => {
@@ -628,6 +627,72 @@ describe("InboxReviewTab", () => {
     await act(async () => sendSecond(second));
     expect(screen.getByRole("heading", { name: "First item" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Second item" })).toBeNull();
+  });
+
+  describe("on a phone", () => {
+    const item = (id: number, title: string) => ({
+      id,
+      kind: "statement",
+      state: "rejected",
+      producer: "mcp_token:2",
+      producer_label: "Submitter",
+      title,
+      source_count: 1,
+      option_count: 0,
+      created_at: new Date(2026, 0, 10).toISOString(),
+      updated_at: new Date(2026, 0, 10).toISOString(),
+      owner_choices: {},
+      options: [],
+    });
+    const [first, second] = [item(1, "First item"), item(2, "Second item")];
+
+    beforeEach(() => {
+      window.history.replaceState(null, "", "/");
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: query.includes("max-width"),
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("opens a request over the list only when it is tapped, and Back closes it", async () => {
+      mockApiJson.mockImplementation(async (url: string) => {
+        if (url.startsWith("/api/review-items?state=all"))
+          return { items: [first, second], pending_count: 0, review_queue_version: "v1" };
+        return url === "/api/review-items/1" ? first : second;
+      });
+      render(<InboxReviewTab pans={PANS} privacy={false} />);
+      const row = await screen.findByRole("button", { name: /Second item/ });
+      expect(screen.queryByRole("complementary")).toBeNull();
+
+      fireEvent.click(row);
+      await screen.findByRole("heading", { name: "Second item" });
+      expect(screen.getByRole("complementary", { name: "Resolved request" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Reopen" })).toBeTruthy();
+
+      act(() => window.history.back());
+      await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+    });
+
+    it("never shows the request opened before while the next one loads", async () => {
+      mockApiJson.mockImplementation((url: string) => {
+        if (url.startsWith("/api/review-items?state=all"))
+          return Promise.resolve({ items: [first, second], pending_count: 0, review_queue_version: "v1" });
+        return url === "/api/review-items/1" ? Promise.resolve(first) : new Promise(() => {});
+      });
+      render(<InboxReviewTab pans={PANS} privacy={false} />);
+      fireEvent.click(await screen.findByRole("button", { name: /First item/ }));
+      await screen.findByRole("heading", { name: "First item" });
+      fireEvent.click(screen.getByRole("button", { name: "Close panel" }));
+      await waitFor(() => expect(screen.queryByRole("complementary")).toBeNull());
+
+      fireEvent.click(screen.getByRole("button", { name: /Second item/ }));
+      await screen.findByText("Loading…");
+      expect(screen.queryByRole("heading", { name: "First item" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
+    });
   });
 
   it("shows only the error when the list can't be loaded, and recovers with Try again", async () => {
