@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Bot,
   Check,
   Download,
   RefreshCw,
@@ -975,6 +976,7 @@ const InboxReviewTab: React.FC<{
                         {detail.transcribed_by_agent && (
                           <>
                             {" · "}
+                            <Bot className="mr-1 inline size-3.5 align-text-bottom text-warning" aria-hidden="true" />
                             <span className="text-warning">Transcribed by an agent</span>
                           </>
                         )}
