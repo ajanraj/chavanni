@@ -255,7 +255,7 @@ export const FigureRow: React.FC<{
       className="rv-part rv-row"
       style={{ "--rv-lines": Math.max(changes.length, 1) } as React.CSSProperties}
     >
-      <Words className={cx("rv-words", tick && "cursor-pointer")}>
+      <Words className={cx("rv-words", Boolean(tick) && "cursor-pointer")}>
         {/* Centred on the name's line, not on the two lines together. */}
         {tick && <span className="rv-tick flex h-[1.375rem] items-center">{tick}</span>}
         <span className="block min-w-0">
