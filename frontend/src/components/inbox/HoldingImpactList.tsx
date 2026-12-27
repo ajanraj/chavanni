@@ -126,7 +126,6 @@ const Figure: React.FC<
     label: string;
     /** Label above the figure instead of beside it, when the box has room for columns. */
     columns: boolean;
-    /** The only figure there is to read, so it leads. */
     lead: boolean;
   }
 > = ({ label, columns, lead, ...figure }) => (
@@ -150,7 +149,7 @@ export const HoldingImpactList: React.FC<{
   /** What the screen already says about the change. An ISIN printed there isn't repeated. */
   saidAbove?: string;
 }> = ({ impacts, privacy, currentOnly = false, saidAbove = "" }) => {
-  // With the holding named above, its account is what tells one row from the next.
+  // The holding is named above, so each row is named by its account.
   const named =
     impacts.every((o) => o.instrument_name === impacts[0]?.instrument_name) &&
     saidAbove.includes(impacts[0]?.instrument_name ?? "\0");

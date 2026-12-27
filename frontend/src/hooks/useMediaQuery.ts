@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 
-/** Whether the window matches a media query now. False where the browser can't say. */
 export function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;

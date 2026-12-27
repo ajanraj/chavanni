@@ -8,25 +8,11 @@ import { cx } from "../ui/cx";
 import { BeforeAfter, noneHeld } from "./HoldingImpactList";
 import "./reviewGrid.css";
 
-/*
- * The review screen has one reading order: what the request is, what it changes, what that does to
- * the portfolio, and the proof. Its type has four sizes and each has one job: the theme's page
- * heading for the request, md for a name and the figure that will be saved, sm for the words
- * around them, and xs for a label.
- */
-
-/** The sizes a title may take, the first that has room. */
 const TITLE_SIZES = ["xl", "lg", "md"] as const;
 
-/*
- * The two headings size the text inside them. Some themes set every h2 and h3 to one size, which
- * would make the title no bigger than a row, or a label bigger than what it names.
- */
+// The headings below size a span, because some themes set every h2 and h3 to one size.
 export const RequestTitle: React.FC<{
-  /**
-   * Keep to a slot of one height, so nothing under the title moves when another request is opened.
-   * Without it a title has two big lines before it gets smaller, and then as many as it needs.
-   */
+  /** Shrink a long title into a slot of fixed height, so nothing under it moves. */
   fit?: boolean;
   children: React.ReactNode;
 }> = ({ fit = false, children }) => {
@@ -49,7 +35,7 @@ export const RequestTitle: React.FC<{
   const chooseRef = useRef(choose);
   chooseRef.current = choose;
   useLayoutEffect(() => chooseRef.current(), [fit, children]);
-  // The width changes with the window, and the letters when the theme's own typeface arrives.
+  // Fit again when the window or the typeface changes.
   useLayoutEffect(() => {
     if (!slot.current || typeof ResizeObserver === "undefined") return;
     const watch = new ResizeObserver(() => chooseRef.current());
@@ -66,7 +52,6 @@ export const RequestTitle: React.FC<{
   );
 };
 
-/** Names a part of the request. Quieter than what it names, unless it is the news itself (`lead`). */
 export const PartHeading: React.FC<{ tone?: "loss" | "lead"; children: React.ReactNode }> = ({
   tone,
   children,
@@ -85,10 +70,7 @@ export const PartHeading: React.FC<{ tone?: "loss" | "lead"; children: React.Rea
   </h3>
 );
 
-/**
- * Chavanni names its own corporate actions "Company: action (date)". Split that, so a list can lead
- * with the company. A title from a connected app is never taken apart: it may say anything.
- */
+/** Splits Chavanni's own "Company: action (date)" titles. A title an app wrote is left alone. */
 export function splitOwnTitle(item: { producer: string; title: string }) {
   if (!item.producer.startsWith("builtin:")) return null;
   const m = /^(.+): (.+?)( needs details)? \((record date )?(\d{4}-\d{2}-\d{2})\)$/.exec(item.title);
@@ -100,7 +82,6 @@ export function splitOwnTitle(item: { producer: string; title: string }) {
   };
 }
 
-/** What kind of request it is, in the words the rest of the app uses. */
 export function requestKind(item: { kind: string; change_set_kind?: string | null }): string {
   if (item.kind === "statement") return "Statement";
   if (item.change_set_kind === "transaction") return "Transaction changes";
@@ -114,15 +95,9 @@ const STATES: Record<string, string> = {
   failed: "Failed",
 };
 
-/** Where a request stands. */
-export const stateWord = (item: { state: string; needs_details: boolean }): string =>
-  item.state === "pending"
-    ? item.needs_details
-      ? "Needs details"
-      : "Needs your approval"
-    : STATES[item.state] ?? "Failed";
+/** What became of a request that is no longer pending. */
+export const outcome = (item: { state: string }): string => STATES[item.state] ?? "Failed";
 
-/** A page, a pencil or a pile of units, to find a kind of request by. The words beside it say it too. */
 export const RequestIcon: React.FC<{ item: { kind: string; change_set_kind?: string | null } }> = ({
   item,
 }) => {
@@ -133,10 +108,7 @@ export const RequestIcon: React.FC<{ item: { kind: string; change_set_kind?: str
 
 const REFERENCE = "underline decoration-rule-strong decoration-1 underline-offset-4 hover:decoration-current";
 
-/**
- * A holding, or one transaction in it, that the request is about. A plain click goes there inside the
- * app, so the request is still open on the way back. It is a real link, so it opens in a new tab too.
- */
+/** Opens a holding, or one of its transactions, without reloading the app. */
 export const HoldingLink: React.FC<{
   instrumentId: number | null | undefined;
   eventId?: number | null;
@@ -162,7 +134,6 @@ export const HoldingLink: React.FC<{
   );
 };
 
-/** A page outside the app. It opens in a new tab and learns nothing about where it was opened from. */
 export const WebLink: React.FC<{ href: string; children: React.ReactNode }> = ({ href, children }) => (
   <a
     href={href}
@@ -176,7 +147,6 @@ export const WebLink: React.FC<{ href: string; children: React.ReactNode }> = ({
   </a>
 );
 
-/** Words an app wrote, with any web address in them made into a link. */
 export const TextWithLinks: React.FC<{ text: string }> = ({ text }) => (
   <>
     {text.split(/(https?:\/\/[^\s<>"“”]*[^\s<>"“”.,;:!?)\]])/).map((part, i) =>
@@ -191,20 +161,14 @@ export const TextWithLinks: React.FC<{ text: string }> = ({ text }) => (
   </>
 );
 
-/**
- * One request in the list. A waiting one is a name with a line under it. A finished one is a single
- * small line, so that what still needs you is what stands out.
- */
 export const RequestRow: React.FC<{
   icon: React.ReactNode;
   name: string;
-  /** Everything the name says, unshortened. */
   fullName: string;
   selected: boolean;
   onSelect: () => void;
-  /** The line under a waiting request. */
   meta?: React.ReactNode;
-  /** What became of a finished request, and the day. It makes the row a finished one. */
+  /** Set for a finished request, which gets one small line: "Applied 27 Dec". */
   settled?: string;
 }> = ({ icon, name, fullName, selected, onSelect, meta, settled }) => (
   <li>
@@ -233,20 +197,14 @@ export const RequestRow: React.FC<{
   </li>
 );
 
-/**
- * A thing on the left with a line under it, and its figures on the right: either fields that change,
- * which use the sheet's own columns, or a block of their own.
- */
 export const FigureRow: React.FC<{
   name: React.ReactNode;
   meta?: React.ReactNode;
   changes?: FieldChange[];
   figures?: React.ReactNode;
-  /** A tick box in front, which the name also presses. */
   tick?: React.ReactNode;
-  /** Ticked off: still readable, no longer the point. */
+  /** Unticked, so it won't be applied. */
   off?: boolean;
-  /** Below the row: a reason, or what stops it. */
   children?: React.ReactNode;
 }> = ({ name, meta, changes = [], figures, tick, off = false, children }) => {
   const Words = tick ? "label" : "div";
@@ -256,7 +214,6 @@ export const FigureRow: React.FC<{
       style={{ "--rv-lines": Math.max(changes.length, 1) } as React.CSSProperties}
     >
       <Words className={cx("rv-words", Boolean(tick) && "cursor-pointer")}>
-        {/* Centred on the name's line, not on the two lines together. */}
         {tick && <span className="rv-tick flex h-[1.375rem] items-center">{tick}</span>}
         <span className="block min-w-0">
           <span className={cx("block text-md font-semibold wrap-anywhere", off && "text-ink-muted")}>
@@ -289,7 +246,6 @@ interface FieldChange {
   derived?: boolean;
 }
 
-/** What each field says now and what it will say. Its cells sit in the sheet's columns. */
 const FieldChanges: React.FC<{ changes: FieldChange[]; off: boolean }> = ({ changes, off }) => (
   <dl className="rv-changes tabular-nums">
     {changes.map((c, i) => (
@@ -313,7 +269,6 @@ const FieldChanges: React.FC<{ changes: FieldChange[]; off: boolean }> = ({ chan
 type Impact = components["schemas"]["ReviewOverallImpactDto"];
 type AccountImpact = components["schemas"]["ReviewAccountImpactDto"];
 
-/** What the request does to the totals. A total that moves is a figure; the rest are one sentence. */
 export const TotalsImpact: React.FC<{
   impact: Impact;
   accounts: AccountImpact[] | undefined;
@@ -344,7 +299,7 @@ export const TotalsImpact: React.FC<{
       delta: impact.delta_estimated_tax,
     },
   ];
-  // An unknown total can't be called unchanged, so it stays a figure and says that it isn't known.
+  // An unknown total is never called unchanged.
   const same = (t: (typeof totals)[number]) =>
     t.before != null && t.after != null && Number(t.before) === Number(t.after);
   const moved = totals.filter((t) => !same(t));

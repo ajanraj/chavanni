@@ -1,18 +1,13 @@
 import React from "react";
 import { RightPanel } from "../shell/RightPanel";
 
-/**
- * The open request: beside the list, or over it where there is room for only one of them. Over the
- * list it uses the panel that holdings open in, with its buttons along the bottom.
- */
+/** The open request: beside the list, or over it on a narrow screen. */
 export const RequestPane: React.FC<{
   overList: boolean;
   open: boolean;
-  /** Names the panel. Beside the list nothing needs naming. */
   title: string;
   onClose: () => void;
   footer: React.ReactNode;
-  /** Presses anywhere in the request, to remember it before a link leaves the page. */
   onClick: (e: React.MouseEvent) => void;
   paneRef: React.Ref<HTMLDivElement>;
   children: React.ReactNode;

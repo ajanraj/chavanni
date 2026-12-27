@@ -1,8 +1,4 @@
-/*
- * One set of columns for the whole review screen. The list and the open request each name their
- * columns once, and every part and row inside takes them over with subgrid, so nothing sizes itself
- * by its own content and moves when another request is opened.
- */
+/* The list and the open request each set their columns once; everything inside uses subgrid. */
 .rv-list {
   display: grid;
   grid-template-columns: [icon] calc(var(--spacing) * 9) [name] minmax(0, 1fr) [day] auto [end];
@@ -17,10 +13,7 @@
 
 .rv-pane { container-type: inline-size; }
 
-/*
- * lead: the icon, or a tick box. main: the words. Then the four columns of a change: its name, what
- * it was, an arrow, what it becomes. The two figures have a least width, so short ones line up too.
- */
+/* lead holds the icon or a tick box, main the words, and the rest one change: Price 7.5 → 7.75. */
 .rv-sheet {
   display: grid;
   row-gap: calc(var(--spacing) * 5);
@@ -36,43 +29,35 @@
 }
 .rv-stack { row-gap: calc(var(--spacing) * 7); }
 
-/*
- * The title stands in a slot of one height. A name fits on one big line; a sentence an app wrote
- * takes two smaller ones. Either way the lines and buttons under it stay where they are.
- */
+/* One height for one big line or two small ones, so a long title doesn't move the buttons. */
 .rv-title-slot, .rv-head-icon-slot { min-height: calc(var(--spacing) * 11); display: flex; align-items: center; }
 .rv-title-slot > .rv-title { flex: 1; min-width: 0; }
 .rv-title[data-size="lg"] { font-size: var(--text-lg); line-height: 1.25; }
 .rv-title[data-size="md"] { font-size: var(--text-md); line-height: 1.4; }
 .rv-head > .rv-head-icon-slot { grid-column: lead; align-self: start; }
-/* A box of its own, across main and the change columns, so the buttons can't widen those for the rows. */
+/* Not a subgrid: the buttons would widen the change columns. */
 .rv-head-main { display: grid; align-content: start; row-gap: calc(var(--spacing) * 1); }
 @container (min-width: 34rem) {
   .rv-head-main { grid-template-columns: minmax(0, 1fr) auto; column-gap: calc(var(--spacing) * 5); }
   .rv-head-main > :is(h2, .rv-head-source) { grid-column: 1 / -1; }
   .rv-head-main > .rv-actions { grid-area: 2 / 2; }
+  .rv-head-main > .rv-head-kind { align-self: center; }
 }
-/* Beside the header's lines, each button has a place of its own. */
 .rv-actions {
   display: grid;
-  align-self: start;
   align-items: center;
-  margin-top: calc(var(--spacing) * 1);
   column-gap: calc(var(--spacing) * 2);
   grid-template-columns: auto minmax(calc(var(--spacing) * 22), auto) minmax(calc(var(--spacing) * 33), auto);
 }
 .rv-actions > .rv-main-action { grid-column: 3; }
-/* Over the list the title takes the lines it needs, and the icon stands beside the first of them. */
 @container (max-width: 33.99rem) {
   .rv-head-icon-slot { min-height: calc(var(--spacing) * 7); }
 }
-/* Along the bottom of the panel on a phone, where a thumb is. */
-.rv-actions-foot { margin-top: 0; grid-template-columns: auto minmax(0, 2fr) minmax(0, 3fr); }
+.rv-actions-foot { grid-template-columns: auto minmax(0, 2fr) minmax(0, 3fr); }
 .rv-actions-foot > .rv-main-action:only-child { grid-column: 1 / -1; }
 
-/* A row: words in main, and its changes one under another beside them, or below on a phone. */
 .rv-row.rv-row {
-  /* The last track takes up what wrapped words need, so the changes stay close together. */
+  /* 1fr takes the height of wrapped words, so the changes stay together. */
   grid-template-rows: repeat(var(--rv-lines, 1), auto) 1fr;
   row-gap: calc(var(--spacing) * 0.5);
   padding-block: calc(var(--spacing) * 3.5);
@@ -107,6 +92,6 @@
   .rv-row > .rv-block { grid-column: label / -1; grid-row: 1 / span 2; justify-self: end; }
 }
 
-/* A preview usually comes at once. Say that it is being worked out only when it takes a moment. */
+/* Shown only when a preview is slow. */
 .rv-late { animation: rv-late var(--cv-duration-slow) var(--ease-out) calc(var(--cv-duration-slow) * 2) backwards; }
 @keyframes rv-late { from { opacity: 0; } }

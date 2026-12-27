@@ -32,7 +32,6 @@ export interface RightPanelProps {
   subtitle?: string;
   onClose: () => void;
   returnFocusKey?: unknown;
-  /** Buttons that stay at the bottom of the panel while its content scrolls. */
   footer?: React.ReactNode;
   children: React.ReactNode;
 }

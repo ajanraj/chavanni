@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  Bot,
   Check,
   Download,
   RefreshCw,
@@ -48,7 +47,7 @@ import {
   RequestTitle,
   requestKind,
   splitOwnTitle,
-  stateWord,
+  outcome,
   TextWithLinks,
   TotalsImpact,
   WebLink,
@@ -92,14 +91,12 @@ function opStatusBadge(status: string, excluded = false): { label: string; tone:
   };
 }
 
-/** "27 Dec at 11:16", in IST. */
 const dayAndTime = (ts: string) =>
   `${formatDayMonth(formatIstDate(ts))} at ${formatIst(ts).slice(11, 16)}`;
 
 const settledDay = (item: ReviewItemSummaryDto) =>
   formatDayMonth(formatIstDate(item.resolved_at || item.updated_at));
 
-/** Dates inside a sentence from the server, written the way the rest of the screen writes them. */
 
 function isPreviewStaleError(err: unknown): boolean {
   if (!(err instanceof ApiError) || err.status !== 409) return false;
@@ -159,13 +156,12 @@ function appText(
   return privacy ? maskInrText(safe) : safe;
 }
 
-/** The request a holding link was followed from, so coming back opens it again. */
+/** The request to open again on the way back from a holding. */
 const cameFrom: { current: number | null } = { current: null };
 
-/** Below this width there is no room for the list and a request side by side. */
 const ONE_AT_A_TIME = "(max-width: 1023.98px)";
 
-/** The request that this entry in the browser's history has open over the list, if any. */
+/** The request this browser history entry has open over the list. */
 const openInHistory = (): number | null => {
   const open: unknown = (window.history.state as { reviewItem?: unknown } | null)?.reviewItem;
   return typeof open === "number" ? open : null;
@@ -215,7 +211,6 @@ const InboxReviewTab: React.FC<{
   const onQueueStatusRef = useRef(onQueueStatus);
   onQueueStatusRef.current = onQueueStatus;
   const detailRef = useRef<HTMLDivElement>(null);
-  // On a phone a request opens over the list, and the list waits where it was.
   const oneAtATime = useMediaQuery(ONE_AT_A_TIME);
   const [opened, setOpened] = useState(cameFrom.current !== null);
 
@@ -266,7 +261,7 @@ const InboxReviewTab: React.FC<{
         const d = await apiJson<ReviewItemDetailDto>(`/api/review-items/${itemId}`);
         if (detailReqSeqRef.current !== reqId) return;
         setDetail(d);
-        // Never show one request's figures under another one's name.
+        // Never show one request's figures under another's name.
         setPreview((prev) => (prev?.item_id === itemId ? prev : null));
         const choices = choicesOverride ?? (d.owner_choices as Record<string, unknown>) ?? {};
         setOwnerChoices(choices);
@@ -329,7 +324,7 @@ const InboxReviewTab: React.FC<{
     setSelectedId(id);
     if (!oneAtATime) return;
     setOpened(true);
-    // The browser's Back closes the request, as it would a page.
+    // So that the browser's Back closes the request.
     if (openInHistory() === null) window.history.pushState({ reviewItem: id }, "");
   };
 
@@ -631,7 +626,7 @@ const InboxReviewTab: React.FC<{
       : Boolean(csPrev?.can_apply));
 
   const computing = loadingDetail && !preview && detail?.state === "pending";
-  // Until the preview is here the sheet keeps the height it had, so the page under it stays put.
+  // Keep the height while a preview loads, so the page doesn't jump.
   const heldHeight = useRef(0);
   const sheetRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -644,7 +639,6 @@ const InboxReviewTab: React.FC<{
     : "";
   const opReasons = new Set([...editOps, ...deleteOps].map((o) => o.reason || ""));
   const sharedReason = opReasons.size === 1 ? [...opReasons][0] : "";
-  // Whose transaction it is matters only when the request touches more than one person's.
   const manyOwners = new Set(csOps.map((o) => o.owner_pan_masked)).size > 1;
   const oneOwner = !manyOwners && isTxnChangeSet ? csOps[0]?.owner_pan_masked : null;
   const guidance = String(
@@ -653,7 +647,7 @@ const InboxReviewTab: React.FC<{
   );
   const purposeText = String(detail?.options?.[0]?.operations?.[0]?.purpose_text ?? "");
   const holdingId = detail?.target_instrument_id ?? csPrev?.target_instrument_id;
-  // Chavanni's own title already says its one operation. An app's title may not match what it does.
+  // Chavanni's own title already says its one operation; an app's title may not.
   const shownOps = csOps.filter(
     (o) =>
       !(ownTitle && csOps.length === 1 && o.status === "ready") &&
@@ -674,10 +668,9 @@ const InboxReviewTab: React.FC<{
           `${stmtPrev.snapshot_count} balance${stmtPrev.snapshot_count === 1 ? "" : "s"}`,
       ].filter(Boolean)
     : [];
-  // The preview mixes what a file does to holdings in with its warnings. Only the rest are warnings.
   const isHoldingNote = (w: string) =>
     /^Holdings (for .+: (adds|removes) [^;]+|unchanged for .+)\.$/.test(w);
-  // When one new row is all that changes a holding, the row says it itself: "+60 units".
+  // A note that one row already says ("+60 units") isn't repeated.
   const stmtNotes: string[] = [];
   const signByRow = new Map<number, string>();
   for (const note of (stmtPrev?.warnings ?? []).filter(isHoldingNote)) {
@@ -730,10 +723,8 @@ const InboxReviewTab: React.FC<{
 
   const overList = oneAtATime && opened;
   const place = pendingItems.findIndex((it) => it.id === selectedId) + 1;
-  // Over the list there is nothing to keep in place, so never show the request opened before this one.
   const arrived = detail?.id === selectedId;
 
-  /** A holding opened from here comes back to this request. */
   const rememberWhereFrom = (e: React.MouseEvent) => {
     const link = (e.target as Element).closest("a");
     if (link?.getAttribute("href")?.startsWith("/holdings")) cameFrom.current = selectedId;
@@ -749,7 +740,6 @@ const InboxReviewTab: React.FC<{
       {done && (
         <ResultMessage tone="success" onDismiss={() => setDone(null)}>
           {done.verb}
-          {/* Under its own title the name would only say it twice. */}
           {!(overList && done.item.id === selectedId) && (
             <> &quot;{appText(done.item.title, done.item.change_set_kind, privacy)}&quot;</>
           )}
@@ -855,9 +845,7 @@ const InboxReviewTab: React.FC<{
         <Card className="p-6 text-center space-y-2">
           <p className="text-md font-semibold">Nothing waiting for review</p>
           <p className="text-sm text-ink-muted max-w-lg mx-auto">
-            Statements, corporate action proposals, and bulk transaction edits or deletions
-            submitted by connected AI assistants appear here so you can inspect the exact impact
-            before anything touches your ledger.
+            Files, corporate actions and edits wait here until you approve them.
           </p>
         </Card>
       ) : (
@@ -869,9 +857,7 @@ const InboxReviewTab: React.FC<{
               <div className="rv-list-full px-3">
                 <PartHeading>Pending ({pendingItems.length})</PartHeading>
               </div>
-              {pendingItems.length === 0 ? (
-                <p className="rv-list-full px-3 text-sm">All caught up — no pending items.</p>
-              ) : (
+              {pendingItems.length > 0 && (
                 <ul>
                 {pendingItems.map((it) => {
                   const own = splitOwnTitle(it);
@@ -889,7 +875,7 @@ const InboxReviewTab: React.FC<{
                           {own
                             ? `${own.action} · ${own.day}`
                             : [
-                                // A number of edits already says what kind of request it is.
+                                // "2 edits" already says the kind.
                                 it.change_set_kind !== "transaction" && requestKind(it),
                                 it.summary,
                                 it.producer_label,
@@ -926,7 +912,7 @@ const InboxReviewTab: React.FC<{
                         fullName={`${title} · ${requestKind(it)} from ${it.producer_label}, ${dayAndTime(it.resolved_at || it.updated_at)}`}
                         selected={selectedId === it.id && (!oneAtATime || opened)}
                         onSelect={() => selectItem(it.id)}
-                        settled={`${stateWord(it)} ${settledDay(it)}`}
+                        settled={`${outcome(it)} ${settledDay(it)}`}
                       />
                     );
                   })}
@@ -940,7 +926,6 @@ const InboxReviewTab: React.FC<{
             open={opened}
             title={place > 0 ? `Request ${place} of ${pendingItems.length}` : "Resolved request"}
             onClose={closeRequest}
-            // What a button did is said above it, where it covers nothing and moves nothing.
             footer={
               (error || done || (arrived && actions)) && (
                 <>
@@ -954,9 +939,7 @@ const InboxReviewTab: React.FC<{
           >
             {oneAtATime && !arrived ? (
               !error && <p className="rv-late text-base text-ink-muted">Loading…</p>
-            ) : !detail ? (
-              <p className="text-base text-ink-muted">Select an item to review its preview.</p>
-            ) : (
+            ) : !detail ? null : (
               <div
                 ref={sheetRef}
                 className="rv-sheet content-start"
@@ -966,38 +949,41 @@ const InboxReviewTab: React.FC<{
                     <span className="rv-head-icon-slot">
                       <RequestIcon item={detail} />
                     </span>
-                    {/* The same four lines for every request: its name, what it is, how it stands, its source. */}
                     <div className="rv-head-main">
                       <RequestTitle fit={!overList}>
                         <HoldingLink instrumentId={ownTitle && holdingId}>{detailTitle}</HoldingLink>
                       </RequestTitle>
-                    <div className="min-w-0 space-y-1">
-                      <p className="text-md">
-                        {ownTitle ? `${ownTitle.action} · ${ownTitle.day}` : requestKind(detail)}
+                      <p className="rv-head-kind text-md">
+                        {ownTitle
+                          ? `${ownTitle.action} · ${ownTitle.day}`
+                          : stmtPrev && stmtPrev.source_kind !== "statement_v1"
+                            ? sourceKindLabel(stmtPrev.source_kind)
+                            : requestKind(detail)}
                       </p>
-                      <p className="flex flex-wrap items-center gap-x-2 text-sm">
-                        <span className={cx(detail.needs_details && detail.state === "pending" && "text-warning")}>
-                          {stateWord(detail)}
-                          {detail.state !== "pending" &&
-                            ` on ${dayAndTime(detail.resolved_at || detail.updated_at)}`}
-                        </span>
-                        {detail.transcribed_by_agent && (
-                          <span className="inline-flex items-center gap-1.5 text-warning">
-                            <Bot className="size-3.5" aria-hidden="true" />
-                            <span>Transcribed by an agent</span>
-                          </span>
-                        )}
-                        {detail.inferred_from_prices && (
-                          <span className="text-warning">Inferred from prices</span>
-                        )}
-                      </p>
-                    </div>
                       <p className="rv-head-source text-sm text-balance text-ink-muted">
                         {detail.producer.startsWith("builtin:")
                           ? "Found by Chavanni"
                           : `From ${detail.producer_label}`}{" "}
                         on {dayAndTime(detail.created_at)}
                         {detail.source_count > 1 && ` · ${detail.source_count} submissions merged`}
+                        {detail.state !== "pending" && (
+                          <span className="text-ink">
+                            {" · "}
+                            {outcome(detail)} on {dayAndTime(detail.resolved_at || detail.updated_at)}
+                          </span>
+                        )}
+                        {detail.transcribed_by_agent && (
+                          <>
+                            {" · "}
+                            <span className="text-warning">Transcribed by an agent</span>
+                          </>
+                        )}
+                        {detail.inferred_from_prices && (
+                          <>
+                            {" · "}
+                            <span className="text-warning">Inferred from prices</span>
+                          </>
+                        )}
                       </p>
                       {!overList && actions}
                     </div>
@@ -1435,7 +1421,7 @@ const InboxReviewTab: React.FC<{
                       />
                     )}
 
-                    {/* With one year, the totals above are that year's, so only name it. */}
+                    {/* With one year, the totals above are already that year's. */}
                     {gainsYears.length === 1 && (
                       <p className="text-sm text-ink-muted">
                         Gains and tax are for FY <span>{gainsYears[0].fy}</span>, owner{" "}
@@ -1977,10 +1963,6 @@ const InboxReviewTab: React.FC<{
                         ))}
                       </section>
                     )}
-
-                    <p className="text-xs text-ink-muted">
-                      Source format: {sourceKindLabel(stmtPrev.source_kind)}
-                    </p>
                   </div>
                 )}
               </div>

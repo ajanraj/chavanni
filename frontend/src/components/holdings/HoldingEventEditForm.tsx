@@ -16,7 +16,6 @@ import { EventEditFields } from "./EventEditFields";
 
 type HoldingDetailResponse = components["schemas"]["HoldingDetailResponse"];
 
-/** The form opens in the middle of a long panel, maybe from a link on another screen. */
 const showForm = (form: HTMLFormElement | null) => form?.scrollIntoView?.({ block: "nearest" });
 
 export const HoldingEventEditForm: React.FC<{

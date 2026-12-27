@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import { formatDayMonth } from "../../lib/istDate";
-import { FigureRow, splitOwnTitle, stateWord, TextWithLinks, TotalsImpact } from "./ReviewParts";
+import { FigureRow, splitOwnTitle, TextWithLinks, TotalsImpact } from "./ReviewParts";
 
 type Impact = components["schemas"]["ReviewOverallImpactDto"];
 
@@ -59,17 +59,6 @@ describe("splitOwnTitle", () => {
   it("leaves a title that an app or plugin wrote as it is", () => {
     expect(splitOwnTitle({ producer: "mcp_token:1", title })).toBeNull();
     expect(splitOwnTitle({ producer: "plugin:sample", title })).toBeNull();
-  });
-});
-
-describe("stateWord", () => {
-  it.each([
-    ["pending", false, "Needs your approval"],
-    ["pending", true, "Needs details"],
-    ["applied", true, "Applied"],
-    ["undone", false, "Undone"],
-  ])("says how a request that is %s stands (needs details: %s)", (state, needs_details, word) => {
-    expect(stateWord({ state, needs_details })).toBe(word);
   });
 });
 
