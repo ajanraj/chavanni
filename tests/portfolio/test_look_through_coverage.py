@@ -2530,6 +2530,26 @@ def test_allocate_cents_never_negative_and_preserves_sources_sum(tmp_path: Path)
     assert mixed[0] >= Decimal("0") and mixed[1] >= Decimal("0")
     assert mixed[2] <= Decimal("0")
 
+    # Unrounded values preserve the exact sub-paisa total across multi-weight splits.
+    unrounded = _allocate_cents(Decimal("1234.5678"), [Decimal("60"), Decimal("40")])
+    assert sum(unrounded, Decimal("0")) == Decimal("1234.5678")
+    assert all(x > Decimal("0") for x in unrounded)
+
+    sub_paisa_equal = _allocate_cents(Decimal("0.004"), [Decimal("50"), Decimal("50")])
+    assert sum(sub_paisa_equal, Decimal("0")) == Decimal("0.004")
+    assert all(x >= Decimal("0") for x in sub_paisa_equal)
+    assert any(x > Decimal("0") for x in sub_paisa_equal)
+
+    sub_paisa_zero_w = _allocate_cents(Decimal("0.004"), [Decimal("0"), Decimal("100")])
+    assert sub_paisa_zero_w == [Decimal("0.00"), Decimal("0.004")]
+
+    unrounded_mixed = _allocate_cents(
+        Decimal("1.005"), [Decimal("60.4"), Decimal("41.4"), Decimal("-1.8")]
+    )
+    assert sum(unrounded_mixed, Decimal("0")) == Decimal("1.005")
+    assert unrounded_mixed[0] >= Decimal("0") and unrounded_mixed[1] >= Decimal("0")
+    assert unrounded_mixed[2] <= Decimal("0")
+
     # End-to-end tiny ₹0.10 fund across 20 equal-weight shares: no negative source or exposure.
     _cfg, conn = _setup(tmp_path)
     _pan(conn, PAN_A, "Primary")
@@ -2561,4 +2581,58 @@ def test_allocate_cents_never_negative_and_preserves_sources_sum(tmp_path: Path)
         sum((u.total_value for u in lt.underlying_stocks), Decimal("0")) + lt.not_in_shares_value
         == lt.covered_value
     )
+    conn.close()
+
+
+def test_underlying_company_sources_keeps_negative_offset_and_reconciles(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from chavanni.core.ledger.engine import compute_holdings, replay_lots
+
+    _cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Primary")
+    demat = _account(conn, PAN_A, external_id="DEMAT-NEG", kind="demat")
+    mf_acc = _account(conn, PAN_A, external_id="MF-NEG", kind="mf_folio")
+
+    hdfc = _inst(conn, isin=HDFC, name="HDFC Bank Ltd", ticker="HDFCBANK")
+    _event(conn, demat, hdfc, "2", "100")
+    _price(conn, hdfc, "100")
+
+    fund = _inst(
+        conn,
+        kind="mutual_fund",
+        isin="INF000A09200",
+        name="Offset Flexi Cap - Direct Growth",
+        category="Equity Scheme",
+        sub_category="Flexi Cap Fund",
+    )
+    _event(conn, mf_acc, fund, "10", "100")
+    _price(conn, fund, "100")  # ₹1,000.00 -> 100% HDFC
+    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "100")])
+
+    ledger = load_ledger(conn, as_of=TODAY)
+    base_holdings = compute_holdings(ledger, replay_lots(ledger), pan=PAN_A)
+
+    # Direct -200.00 + Fund +1000.00 -> net 800.00; keep the negative source so sums and % reconcile.
+    partial_offset = [
+        replace(h, market_value=Decimal("-200.00")) if h.instrument_id == hdfc else h
+        for h in base_holdings
+    ]
+    lt_offset = compute_look_through(ledger, pan=PAN_A, holdings_list=partial_offset)
+    hdfc_exp = next(u for u in lt_offset.underlying_stocks if u.isin == HDFC)
+    assert hdfc_exp.total_value == Decimal("800.00")
+    assert [(s.source_kind, s.value, s.pct_of_company) for s in hdfc_exp.sources] == [
+        ("fund", Decimal("1000.00"), Decimal("125.0")),
+        ("direct", Decimal("-200.00"), Decimal("-25.0")),
+    ]
+    assert sum((s.value for s in hdfc_exp.sources), Decimal("0")) == hdfc_exp.total_value
+    assert sum((s.pct_of_company for s in hdfc_exp.sources), Decimal("0")) == Decimal("100.0")
+
+    # Direct -1000.00 + Fund +1000.00 -> net 0.00; omitted rather than showing a made-up 0.0%.
+    full_offset = [
+        replace(h, market_value=Decimal("-1000.00")) if h.instrument_id == hdfc else h
+        for h in base_holdings
+    ]
+    lt_zero = compute_look_through(ledger, pan=PAN_A, holdings_list=full_offset)
+    assert not any(u.isin == HDFC for u in lt_zero.underlying_stocks)
     conn.close()

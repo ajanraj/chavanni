@@ -606,11 +606,12 @@ def _disclosure_stale_limit(staleness_days: Mapping[str, int] | None) -> int:
 
 
 def _allocate_cents(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
-    """Split a cent amount across weights using the largest-remainder method.
+    """Split a value across weights using the largest-remainder method in paise.
 
-    Preserves the exact total without piling rounding error onto the last slice: every
-    non-negative weight gets a non-negative share, zero weights stay zero, and negative
-    weights (such as payables) stay at or below zero.
+    Preserves the exact total (including any sub-paisa residue on an unquantized `value`)
+    without piling rounding error onto the last slice: every non-negative weight gets a
+    non-negative share, zero weights stay zero, and negative weights (such as payables)
+    stay at or below zero.
     """
     if not weights:
         return []
@@ -618,15 +619,20 @@ def _allocate_cents(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
         return [value]
     if value == ZERO:
         return [ZERO] * len(weights)
+    if value < ZERO:
+        return [-x for x in _allocate_cents(-value, weights)]
     total_weight = sum(weights, ZERO)
     if total_weight <= ZERO:
         return [ZERO] * (len(weights) - 1) + [value]
-    value_cents = int((value * HUNDRED).to_integral_value(rounding=ROUND_HALF_UP))
+    scaled = value * HUNDRED
+    value_cents = int(scaled.to_integral_value(rounding=ROUND_FLOOR))
+    exacts: list[Decimal] = []
     floors: list[int] = []
     remainders: list[tuple[Decimal, int]] = []
     for idx, w in enumerate(weights):
-        exact = Decimal(value_cents) * w / total_weight
+        exact = scaled * w / total_weight
         floor_c = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+        exacts.append(exact)
         floors.append(floor_c)
         remainders.append((exact - Decimal(floor_c), idx))
     rem = value_cents - sum(floors)
@@ -636,7 +642,15 @@ def _allocate_cents(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
                 break
             floors[idx] += 1
             rem -= 1
-    return [Decimal(c) / HUNDRED for c in floors]
+    result = [Decimal(c) / HUNDRED for c in floors]
+    residue = value - sum(result, ZERO)
+    if residue != ZERO:
+        best_idx = max(
+            (idx for idx, w in enumerate(weights) if w > ZERO),
+            key=lambda idx: (exacts[idx] - Decimal(floors[idx]), -idx),
+        )
+        result[best_idx] += residue
+    return result
 
 
 def _make_uncovered(
@@ -1561,18 +1575,18 @@ def _compute_look_through(
     company_total = sum((val for _, val in exposure_values), ZERO)
     underlying: list[UnderlyingExposure] = []
     for acc, total_val in exposure_values:
+        # `exposure_values` filters `total_val > ZERO`; keep every non-zero source (including any
+        # negative offset) so `sum(s.value) == total_val` and `pct_of_company` shares reconcile.
         sources = tuple(
             ExposureSource(
                 source_kind=skind,
                 instrument_id=inst_id,
                 name=sname,
                 value=sval,
-                pct_of_company=_pct(sval / total_val * HUNDRED)
-                if total_val > ZERO
-                else Decimal("0.0"),
+                pct_of_company=_pct(sval / total_val * HUNDRED),
             )
             for (skind, inst_id, sname), sval in sorted(
-                ((k, v) for k, v in acc.source_values.items() if v > ZERO),
+                ((k, v) for k, v in acc.source_values.items() if v != ZERO),
                 key=lambda kv: (-kv[1], kv[0][0], kv[0][2], kv[0][1] or 0),
             )
         )
