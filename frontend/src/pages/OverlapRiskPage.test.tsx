@@ -401,9 +401,22 @@ describe("OverlapRiskPage per-company source breakdown", () => {
       />
     );
 
+    const cardDetails = (name: string) => {
+      const cards = screen.getByTestId("underlying-companies-cards");
+      const article = Array.from(cards.querySelectorAll("article")).find((el) =>
+        el.textContent?.includes(name)
+      );
+      const details = article?.querySelector("details") ?? null;
+      expect(details).not.toBeNull();
+      return details as HTMLDetailsElement;
+    };
+
     fireEvent.click(screen.getByRole("button", { name: "Company Alpha" }));
     expect(screen.getByRole("button", { name: "Company Alpha" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("company-source-breakdown").textContent).toContain("Alpha Fund");
+    const alphaDetails = cardDetails("Company Alpha");
+    alphaDetails.open = true;
+    expect(alphaDetails.open).toBe(true);
 
     rerender(
       <OverlapRiskPage
@@ -415,6 +428,8 @@ describe("OverlapRiskPage per-company source breakdown", () => {
     expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
     expect(screen.getByRole("button", { name: "Company Beta" }).getAttribute("aria-expanded")).toBe("false");
     expect(screen.getByRole("button", { name: "Company Alpha" }).getAttribute("aria-expanded")).toBe("false");
+    expect(cardDetails("Company Beta").open).toBe(false);
+    expect(cardDetails("Company Alpha").open).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Company Beta" }));
     expect(screen.getByRole("button", { name: "Company Beta" }).getAttribute("aria-expanded")).toBe("true");
@@ -422,6 +437,9 @@ describe("OverlapRiskPage per-company source breakdown", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "HDFC Bank Ltd" }));
     expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("true");
+    const hdfcDetails = cardDetails("HDFC Bank Ltd");
+    hdfcDetails.open = true;
+    expect(hdfcDetails.open).toBe(true);
 
     rerender(
       <OverlapRiskPage
@@ -432,6 +450,7 @@ describe("OverlapRiskPage per-company source breakdown", () => {
     );
     expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("company-source-breakdown").textContent).toContain("Alpha Flexi Cap");
+    expect(cardDetails("HDFC Bank Ltd").open).toBe(true);
   });
 
   it("renders wrapped per-source names and amounts in phone cards and masks them in privacy mode", () => {

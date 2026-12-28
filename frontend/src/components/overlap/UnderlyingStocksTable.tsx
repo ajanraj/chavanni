@@ -43,34 +43,36 @@ const CompanyExpandButton: React.FC<{ row: UnderlyingStockDto }> = ({ row }) => 
   );
 };
 
+let nextSnapshotId = 1;
+const snapshotIds = new WeakMap<UnderlyingStockDto[], number>();
+
+function snapshotId(stocks: UnderlyingStockDto[]): number {
+  let id = snapshotIds.get(stocks);
+  if (id === undefined) {
+    id = nextSnapshotId++;
+    snapshotIds.set(stocks, id);
+  }
+  return id;
+}
+
 /** Searchable Look-through Underlying Companies. */
 export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privacy: boolean }> = ({ data, privacy }) => {
-  const [expanded, setExpanded] = useState<{
-    key: string;
-    stocks?: UnderlyingStockDto[];
-  } | null>(null);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const isPositionalRow = (r: UnderlyingStockDto) => !(r.isin && !r.no_isin);
+  const currentSnapshot = snapshotId(data.underlying_stocks);
   // Without a real ISIN, two companies can share a name, or a code we can't read (the API keeps that
-  // code in `isin` and sets `no_isin`). Their place in the list tells them apart within one snapshot.
+  // code in `isin` and sets `no_isin`). Scoped by snapshot so a refresh never reuses a positional
+  // key (on desktop or in native phone `<details>`) for a different company.
   const rowKey = (r: UnderlyingStockDto) =>
-    isPositionalRow(r) ? `no-isin-${data.underlying_stocks.indexOf(r)}` : (r.isin as string);
+    r.isin && !r.no_isin
+      ? r.isin
+      : `no-isin-${currentSnapshot}-${data.underlying_stocks.indexOf(r)}`;
   const isRowOpen = (r: UnderlyingStockDto) =>
-    expanded !== null &&
-    (r.sources ?? []).length > 0 &&
-    expanded.key === rowKey(r) &&
-    (expanded.stocks === undefined || expanded.stocks === data.underlying_stocks);
+    expandedKey === rowKey(r) && (r.sources ?? []).length > 0;
   const toggleRow = (r: UnderlyingStockDto) => {
     if ((r.sources ?? []).length === 0) return;
     const key = rowKey(r);
-    const positional = isPositionalRow(r);
-    setExpanded((prev) => {
-      const sameOpen =
-        prev !== null &&
-        prev.key === key &&
-        (prev.stocks === undefined || prev.stocks === data.underlying_stocks);
-      return sameOpen ? null : { key, stocks: positional ? data.underlying_stocks : undefined };
-    });
+    setExpandedKey((prev) => (prev === key ? null : key));
   };
 
   const stockColumns = useMemo<ColumnDef<UnderlyingStockDto, unknown>[]>(
