@@ -18,7 +18,7 @@ from chavanni.core.analytics.announced_dividends import (
 from chavanni.core.clock import today_ist
 from chavanni.core.db.connect import write_tx
 from chavanni.core.ledger.engine import load_ledger
-from chavanni.core.ledger.models import ZERO
+from chavanni.core.ledger.models import ZERO, Ledger
 from chavanni.core.ledger.mutations import (
     _parse_strict_date,
     insert_manual_event,
@@ -39,13 +39,14 @@ class AnnouncedDividendMissing(LookupError):
 
 
 class AnnouncedDividendConflict(ValueError):
-    """The dividend is recorded, may be recorded, or was dismissed since the list was read."""
+    """The dividend is recorded, may be recorded, was dismissed, or is now for another share."""
 
 
 @dataclass(frozen=True, slots=True)
 class DividendEntry:
     announcement_id: int
     account_id: int
+    instrument_id: int  # The share the user saw, as a sync can change it
     received_on: str
     gross_amount: str
     confirmed_event_ids: Collection[int] = ()
@@ -55,6 +56,17 @@ def _describe(row: AnnouncedDividend) -> str:
     if row.ex_date is not None:
         return f"{row.instrument_name} (ex-date {row.ex_date.isoformat()})"
     return f"{row.instrument_name} (record date {row.record_date})"
+
+
+def _check_share(ledger: Ledger, row: AnnouncedDividend, entry: DividendEntry) -> None:
+    if row.instrument_id == entry.instrument_id:
+        return
+    seen = ledger.instruments.get(entry.instrument_id)
+    raise AnnouncedDividendConflict(
+        f"{_describe(row)}: the list showed this dividend for "
+        f"{seen.name if seen else 'another share'}, but it has changed since. Check the list and "
+        "try again. Nothing was added."
+    )
 
 
 def _check_status(row: AnnouncedDividend, *, confirmed: Collection[int]) -> None:
@@ -99,7 +111,7 @@ def record_announced_dividends(
     """Add every entry as a DIVIDEND, or none of them. Returns the event ids in the same order.
 
     The list is worked out again inside the write transaction, so an old screen can't add a
-    dividend twice.
+    dividend twice, or to another share than the one it showed.
     """
     key = clean_save_key(save_key)
     if key is None:
@@ -130,6 +142,7 @@ def record_announced_dividends(
                     "One of these dividends is no longer in the list. Refresh the page and try "
                     "again. Nothing was added."
                 )
+            _check_share(ledger, row, entry)
             _check_status(row, confirmed=entry.confirmed_event_ids)
             checked.append((row, *_received_and_gross(row, entry)))
         for (one, *_), (other, *_) in combinations(checked, 2):

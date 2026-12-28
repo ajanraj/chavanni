@@ -9989,6 +9989,11 @@ export interface components {
             /** Account Id */
             account_id: number;
             /**
+             * Instrument Id
+             * @description The row's instrument_id as listed. If it has changed since, nothing is added.
+             */
+            instrument_id: number;
+            /**
              * Received On
              * @description Date the money arrived, YYYY-MM-DD.
              */

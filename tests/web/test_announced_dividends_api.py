@@ -96,6 +96,7 @@ class Book:
         return {
             "announcement_id": announcement_id,
             "account_id": account_id,
+            "instrument_id": 2 if announcement_id == self.beta else 1,
             "received_on": RECEIVED.isoformat(),
             "gross_amount": "300",
             **changes,
@@ -277,8 +278,9 @@ def test_a_retry_with_the_same_key_writes_nothing(book: Book) -> None:
     again = book.record(*entries)
     confirmed = book.record(*[{**e, "confirmed_event_ids": [1]} for e in entries])
     assert again.json() == confirmed.json() == first.json()
-    changed = book.record(entries[0], {**entries[1], "gross_amount": "301"})
-    assert changed.status_code == 400 and "different entry" in changed.json()["detail"]
+    for change in ({"gross_amount": "301"}, {"instrument_id": 2}):
+        changed = book.record(entries[0], {**entries[1], **change})
+        assert changed.status_code == 400 and "different entry" in changed.json()["detail"]
     assert len(book.dividends()) == 2
 
     # Once one of them is deleted, the old key can't claim that it is saved.
@@ -356,6 +358,32 @@ def test_the_other_account_of_a_pair_must_be_confirmed(pair: Book, first: int, s
     res = pair.record(entry, key="key-2")
     assert res.status_code == 200, res.text
     assert {pair.rows()[pair.acme, account]["status"] for account in (2, 3)} == {"recorded"}
+
+
+def test_a_row_whose_share_changed_since_the_list_was_read_is_refused(book: Book) -> None:
+    with write_tx(book.conn):
+        book.conn.execute("UPDATE dividend_announcements SET isin = NULL WHERE id = ?", (book.acme,))
+    assert book.rows()[book.acme, 1]["instrument_id"] == 1  # Found by its symbol
+    stale = book.entry(book.acme)
+    # A sync fills in the ISIN, which is of the other share that the account holds.
+    store_dividend_rows(
+        book.conn,
+        [DividendRow("ACME", EX, EX, FINAL)],
+        file_date=EX,
+        isins={"ACME": frozenset({BETA})},
+        source_file="bc.csv",
+        source_url="https://example.com",
+        read_in_full=True,
+    )
+    assert book.rows()[book.acme, 1]["instrument_id"] == 2
+    res = book.record(book.entry(book.beta), stale)
+    assert res.status_code == 409, res.text
+    assert "Acme Ltd" in res.json()["detail"] and "Beta Ltd" in res.json()["detail"]
+    assert book.dividends() == []
+
+    res = book.record({**stale, "instrument_id": 2}, key="key-2")
+    assert res.status_code == 200, res.text
+    assert [d["instrument_id"] for d in book.dividends()] == [2]
 
 
 def test_a_row_that_is_gone_is_not_found(book: Book) -> None:

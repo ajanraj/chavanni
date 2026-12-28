@@ -36,9 +36,18 @@ interface Problem {
   text: string;
 }
 
-/** The dividend itself: announcement ids can change when the feed's tables are rebuilt. */
+/**
+ * The dividend itself: announcement ids can change when the feed's tables are rebuilt.
+ * A sync can also move a dividend to another share, and what was typed isn't for that one.
+ */
 const rowKey = (row: Row) =>
-  [row.account_id, row.symbol, row.ex_date ?? `record ${row.record_date}`, row.raw_purpose].join("|");
+  [
+    row.account_id,
+    row.instrument_id,
+    row.symbol,
+    row.ex_date ?? `record ${row.record_date}`,
+    row.raw_purpose,
+  ].join("|");
 
 const announcedFor = (row: Row) =>
   row.ex_date
@@ -384,6 +393,7 @@ export const AnnouncedDividends: React.FC<AnnouncedDividendsProps> = ({
     const entries: RecordRequest["rows"] = filled.map(({ row, draft }) => ({
       announcement_id: row.announcement_id,
       account_id: row.account_id,
+      instrument_id: row.instrument_id,
       received_on: draft.receivedOn ?? "",
       gross_amount: rupeesInput(grossText(row, draft)),
       // The tick holds only while these are the matches it was given for.

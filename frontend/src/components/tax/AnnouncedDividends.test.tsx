@@ -222,8 +222,8 @@ describe("AnnouncedDividends adding", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0].url).toBe("/api/dividend-announcements/record");
     expect(posts[0].body.rows).toEqual([
-      { announcement_id: 1, account_id: 10, received_on: "2025-09-01", gross_amount: "1250.00", confirmed_event_ids: [] },
-      { announcement_id: 3, account_id: 10, received_on: "2025-09-03", gross_amount: "1250.00", confirmed_event_ids: [] },
+      { announcement_id: 1, account_id: 10, instrument_id: 1, received_on: "2025-09-01", gross_amount: "1250.00", confirmed_event_ids: [] },
+      { announcement_id: 3, account_id: 10, instrument_id: 3, received_on: "2025-09-03", gross_amount: "1250.00", confirmed_event_ids: [] },
     ]);
     expect(onSaved).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(table().queryByText("Alpha")).toBeNull());
@@ -316,6 +316,21 @@ describe("AnnouncedDividends adding", () => {
     expect(dateOf("Alpha").value).toBe("2025-09-01");
     expect(addButton().textContent).toBe("Add 1 dividend");
     expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("clears what was typed for a row when a refresh gives it another share", async () => {
+    const { refresh } = await show([row("Alpha", { symbol: "SAME" }), row("Gamma")]);
+    enterDate("Alpha", "2025-09-01");
+    enterDate("Gamma", "2025-09-03");
+    answer.rows = [
+      { ...answer.rows[0], instrument_id: 99, instrument_name: "Beta" },
+      answer.rows[1],
+    ];
+    refresh(2);
+    await waitFor(() => expect(table().getByText("Beta")).toBeTruthy());
+    expect(dateOf("Beta").value).toBe("");
+    expect(dateOf("Gamma").value).toBe("2025-09-03");
+    expect(addButton().textContent).toBe("Add 1 dividend");
   });
 
   it("keeps both rows filled in when the server asks to add one of them first", async () => {

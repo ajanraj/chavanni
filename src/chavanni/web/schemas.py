@@ -5203,6 +5203,9 @@ class AnnouncedDividendRef(BaseModel):
 
 
 class RecordAnnouncedDividendRow(AnnouncedDividendRef):
+    instrument_id: SqliteId = Field(
+        description="The row's instrument_id as listed. If it has changed since, nothing is added."
+    )
     received_on: str = Field(description="Date the money arrived, YYYY-MM-DD.")
     gross_amount: str = Field(description="Amount before tax in rupees, plain decimal > 0.")
     confirmed_event_ids: list[SqliteId] = Field(
