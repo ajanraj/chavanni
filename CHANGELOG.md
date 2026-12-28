@@ -11,6 +11,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 
 ### Changed
 - **Inbox → To review** shows every request in the same order, without boxes inside boxes. Its buttons stay in one place, holdings and transactions in it are links, and on a phone it opens over the list. By [Vijay Singh](https://github.com/vijayksingh) (#498).
+- **Summary, Quality and Look-through:** headline KPIs, movers, legends, coverage cards and margin notes now use compact Indian formatting (`L` / `Cr`, whole rupees below ₹1 L) with exact rupee hover tooltips, while Net worth, 1D change, tables, detail panels and Tax remain exact, by [Ishpreet S](https://github.com/raro123) (#302).
 
 ### Fixed
 - **Figures in tables** now line up: units, gains and returns in Holdings, NPS and the asset allocation summary, and the total row in the Glaze and Quartz themes. By [Vijay Singh](https://github.com/vijayksingh) (#516).
