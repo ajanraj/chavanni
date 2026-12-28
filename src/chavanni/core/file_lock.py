@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import errno
 import os
-import sys
 
 if os.name == "nt":
     import ctypes
@@ -14,6 +13,7 @@ if os.name == "nt":
     _LOCKFILE_FAIL_IMMEDIATELY = 0x00000001
     _LOCKFILE_EXCLUSIVE_LOCK = 0x00000002
     _ERROR_LOCK_VIOLATION = 33
+    _ERROR_NOT_LOCKED = 158
     _ERROR_IO_PENDING = 997
 
     class _OVERLAPPED(ctypes.Structure):
@@ -67,12 +67,17 @@ if os.name == "nt":
             raise ctypes.WinError(err)
 
     def unlock_file(fd: int) -> None:
-        """Release a lock previously acquired with `lock_file` on `fd`."""
+        """Release a lock previously acquired with `lock_file` on `fd`.
+
+        Treating `ERROR_NOT_LOCKED` as a no-op matches POSIX `flock(LOCK_UN)`.
+        """
         handle = msvcrt.get_osfhandle(fd)
         overlapped = _OVERLAPPED()
         ok = _UnlockFileEx(handle, 0, 1, 0, ctypes.byref(overlapped))
         if not ok:
             err = ctypes.get_last_error()
+            if err == _ERROR_NOT_LOCKED:
+                return
             raise ctypes.WinError(err)
 else:
     import fcntl
@@ -90,8 +95,3 @@ else:
     def unlock_file(fd: int) -> None:
         """Release a lock previously acquired with `lock_file` on `fd`."""
         fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-def is_windows() -> bool:
-    """Return True when running on Windows."""
-    return sys.platform == "win32" or os.name == "nt"

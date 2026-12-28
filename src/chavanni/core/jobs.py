@@ -989,11 +989,13 @@ def _execute_locked_job(
     config.ensure_dirs()
     lock_path: Path = config.locks_dir / f"{job_name}.lock"
     lock_fh = open_private_lock_file(lock_path, "w")
+    locked = False
     try:
         try:
             lock_file(lock_fh.fileno(), exclusive=True, blocking=False)
         except BlockingIOError as exc:
             raise JobAlreadyRunning(f"Job '{job_name}' is already running.") from exc
+        locked = True
 
         conn = connect_rw(config.db_path)
         started_at = datetime.now(UTC).isoformat()
@@ -1067,8 +1069,11 @@ def _execute_locked_job(
         finally:
             conn.close()
     finally:
-        unlock_file(lock_fh.fileno())
-        lock_fh.close()
+        try:
+            if locked:
+                unlock_file(lock_fh.fileno())
+        finally:
+            lock_fh.close()
 
 
 def run_job(config: Config, job_name: str) -> JobResult:

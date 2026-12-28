@@ -318,13 +318,39 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
         with:
-          enable-cache: true
-      - run: uv sync --python 3.12 --locked
+          frontend: "true"
+      - run: pnpm --dir frontend build
       - run: uv run pytest tests/core/test_file_lock.py
       - run: uv run chavanni --help
+      - name: Start/health/stop smoke test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:CHAVANNI_DATA_DIR = Join-Path $env:RUNNER_TEMP "chavanni-win-data"
+          $env:CHAVANNI_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "chavanni-win-config"
+          $proc = Start-Process -FilePath "uv" -ArgumentList @("run", "chavanni", "start", "--no-browser", "--port", "18765") -PassThru -NoNewWindow
+          try {
+            $healthy = $false
+            for ($i = 0; $i -lt 45; $i++) {
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/health" -TimeoutSec 2
+                if ($resp) { $healthy = $true; break }
+              } catch {
+                Start-Sleep -Seconds 1
+              }
+            }
+            if (-not $healthy) {
+              throw "Chavanni did not become healthy on Windows within 45s"
+            }
+          } finally {
+            if (-not $proc.HasExited) {
+              Stop-Process -Id $proc.Id -Force
+              $proc.WaitForExit(10000) | Out-Null
+            }
+          }
 
   # The only check `main` requires. It always runs, because GitHub counts a skipped check as passed.
   ci-passed:
@@ -350,11 +376,13 @@ jobs:
                   $docker == "false"
                   and .docs.result == "success"
                   and ."fresh-install-docker".result == "skipped"
+                  and ."windows-smoke".result == "skipped"
                 else
                   .static.result == "success"
                   and .dependencies.result == (if $event == "pull_request" then "success" else "skipped" end)
                   and .python.result == "success"
                   and .browser.result == "success"
+                  and ."windows-smoke".result == "success"
                   and (if $docker == "true" then ."fresh-install-docker".result == "success" else ."fresh-install-docker".result == "skipped" end)
                 end
               )
