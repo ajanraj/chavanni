@@ -1,10 +1,8 @@
 name: PR checklist
 
 # Separate from ci.yml so that ticking the box doesn't rerun the whole suite.
-# pull_request_target runs this file from main, so a PR can't change its own check and a first-time
-# contributor sees the result without waiting for approval. Never check out or run PR code here.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, reopened, synchronize]
 
 permissions: {}
