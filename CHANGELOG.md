@@ -8,8 +8,14 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **INDmoney US stocks import:** upload the US Stocks Transaction Report as downloaded; a bundled broker recipe reads it in dollars. Recipes can now say `currency = "USD"`, by [shikharvaish28](https://github.com/shikharvaish28) (#478).
 - **Exit-load terms in Tax harvesting:** each mutual fund suggestion shows the fund's published exit-load terms word for word, with their source and date, or why they aren't shown. The estimate still doesn't include exit load. Suggested by [pveleneni](https://github.com/pveleneni) (#484).
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
+- **Look-through ETF overlap and Top pairs view:** disclosed ETFs now appear alongside mutual funds in pairwise overlap (using the same Σ min(wA, wB) formula and ≥40% Summary warning), and you can switch between the full **Matrix** and a ranked **Top pairs** list, by [Kaarthik Rao Bekal Radhakrishna](https://github.com/karthikraobr) (#520).
+
+### Changed
+- **Inbox → To review** shows every request in the same order, without boxes inside boxes. Its buttons stay in one place, holdings and transactions in it are links, and on a phone it opens over the list. By [Vijay Singh](https://github.com/vijayksingh) (#498).
 
 ### Fixed
+- **Figures in tables** now line up: units, gains and returns in Holdings, NPS and the asset allocation summary, and the total row in the Glaze and Quartz themes. By [Vijay Singh](https://github.com/vijayksingh) (#516).
+- **Empty section on Overview:** selecting an empty Stocks, ETFs, NPS, Fixed/Gold or Mutual Funds view (or an empty person when your ledger already has accounts) now shows guidance for that view instead of the new-user CAMS mutual fund setup panel. Reported by [Prateek Sharma](https://github.com/pratts) (#508).
 - **US shares with a split recorded a few days off:** TWR now leaves out just that share and names it, instead of showing `—` for the whole portfolio when money moved between the two dates (#463).
 - **Holdings total weight:** when you search or filter, the total row now shows how much of the total value those holdings make up, instead of always 100% for a search or `—` for a filter.
 - **E*TRADE reversals and skipped rows:** a day whose Cash Transactions rows take back a dividend or return tax is now left out with a warning to enter it by hand, instead of being added wrong, and a skipped RSU vest or cover sale is no longer counted as a holding change or a duplicate (#451).
@@ -37,7 +43,11 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Set price** now shows for a share, ETF, mutual fund or gold bond held in rupees that has no price (#452).
 - **Foreign dividends:** the **Tax date** you're adding is no longer cut off, on a phone or in the side panel on a wider screen (#452).
 - **KFintech CAS stamp duty:** a stamp duty row that the PDF prints again at the top of the next page is no longer counted twice. To correct an earlier import, choose **Read this file again**. By [Akash Agarwal](https://github.com/akash2991) (#501).
+- **Holdings:** after a split or bonus, **Enter price by hand** no longer starts with the adjusted price. Saving it unchanged used to divide the price again, by [AjanRaj](https://github.com/ajanraj) (#511).
 - **Corporate actions:** the preview of a split or bonus no longer shows notes about unrelated mergers, or another person's account in one person's view, by [AjanRaj](https://github.com/ajanraj) (#512).
+- **E\*TRADE imports:** universal CSV and `statement-v1` rows for `E*TRADE` / `STOCK-PLAN` now reuse the existing `broker` account instead of creating a duplicate `demat` account, by [Jatin Rungta](https://github.com/urdarinda) (#523).
+
+Other contributors: [Jatin](https://github.com/jatingodnani) (#519), [Tejesh](https://github.com/tejavision) (#515), [Rakshith Nettar](https://github.com/RakshithNM) (#506)
 
 ## [0.7.0] - 2026-12-27
 

@@ -32,6 +32,8 @@ export interface MoneyProps {
   pct?: string | number | null;
   /** Let the percentage move to its own line when the amount is too wide for one line. */
   wrapPct?: boolean;
+  /** In a table column: give the percentage a fixed width, so the amounts line up row to row. */
+  inColumn?: boolean;
   currency?: string;
   neutralZero?: boolean;
   className?: string;
@@ -46,6 +48,7 @@ export const Money: React.FC<MoneyProps> = ({
   showArrow = false,
   pct,
   wrapPct = false,
+  inColumn = false,
   currency = "INR",
   neutralZero = false,
   className = "",
@@ -74,10 +77,11 @@ export const Money: React.FC<MoneyProps> = ({
   const isZero = !isPos && !isNeg;
 
   const pctNum = pct !== null && pct !== undefined && pct !== "" ? Number(pct) : null;
-  const pctStr =
+  const pctText =
     pctNum !== null && Number.isFinite(pctNum)
-      ? ` (${pctNum > 0 ? "+" : pctNum < 0 ? "−" : ""}${Math.abs(pctNum).toFixed(1)}%)`
+      ? `${pctNum > 0 ? "+" : pctNum < 0 ? "−" : ""}${Math.abs(pctNum).toFixed(1)}%`
       : "";
+  const pctStr = pctText && ` (${pctText})`;
 
   const toneClass =
     neutralZero && isZero
@@ -90,12 +94,19 @@ export const Money: React.FC<MoneyProps> = ({
         : "text-ink-muted"
       : "";
 
-  const lineClass = wrapPct ? "inline-flex flex-wrap gap-x-1.5" : "whitespace-nowrap";
+  /* tabular-nums is set here because a theme's `font` shorthand turns off what the page set. */
+  const lineClass = `tabular-nums ${
+    wrapPct ? "inline-flex flex-wrap gap-x-1.5" : "whitespace-nowrap"
+  }`;
   const join = (amount: string): React.ReactNode =>
     wrapPct ? (
       <>
         <span className="whitespace-nowrap">{amount}</span>{" "}
         {pctStr && <span className="whitespace-nowrap">{pctStr.trim()}</span>}
+      </>
+    ) : inColumn ? (
+      <>
+        {amount} <span className="inline-block min-w-15 text-right">{pctText}</span>
       </>
     ) : (
       amount + pctStr
@@ -135,6 +146,8 @@ export interface ReturnBadgeProps {
   ratePct: string | null | undefined;
   annualised?: boolean;
   compact?: boolean;
+  /** In a table column: keep the room "p.a." takes on rows without it, so the percentages line up. */
+  inColumn?: boolean;
   /** Why the return is missing, when it is left out on purpose (see `xirr_note`). */
   leftOutNote?: string | null;
 }
@@ -144,6 +157,7 @@ export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
   ratePct,
   annualised = true,
   compact = false,
+  inColumn = false,
   leftOutNote = null,
 }) => {
   if (ratePct === null || ratePct === undefined || ratePct === "") {
@@ -174,11 +188,16 @@ export const ReturnBadge: React.FC<ReturnBadgeProps> = ({
 
   return (
     <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
-      <span className={`font-semibold whitespace-nowrap ${tone}`}>
+      <span className={`font-semibold tabular-nums whitespace-nowrap ${tone}`}>
         {glyph}
         {sign}
         {Math.abs(num).toFixed(1)}%
-        {annualised ? " p.a." : ""}
+        {annualised || inColumn ? " " : ""}
+        {annualised ? (
+          <span className={inColumn ? "text-xs font-normal" : ""}>p.a.</span>
+        ) : inColumn ? (
+          <span className="invisible text-xs font-normal after:content-['p.a.']" />
+        ) : null}
       </span>
       {!compact && (
         <span className="text-xs text-ink-muted whitespace-nowrap">
