@@ -1,5 +1,5 @@
 import type { ColumnDef } from "@tanstack/react-table";
-import React, { useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import type { components } from "../../api/schema";
 import { LedgerTable } from "../common/LedgerTable";
 import { Money } from "../money/Money";
@@ -9,14 +9,69 @@ import { ChevronDown } from "../ui/icons";
 type LookThroughResponse = components["schemas"]["LookThroughResponse"];
 type UnderlyingStockDto = components["schemas"]["UnderlyingStockDto"];
 
+const CompanyExpandContext = React.createContext<{
+  rowKey: (r: UnderlyingStockDto) => string;
+  isRowOpen: (r: UnderlyingStockDto) => boolean;
+  toggleRow: (r: UnderlyingStockDto) => void;
+}>({
+  rowKey: () => "",
+  isRowOpen: () => false,
+  toggleRow: () => {},
+});
+
+const CompanyExpandButton: React.FC<{ row: UnderlyingStockDto }> = ({ row }) => {
+  const { rowKey, isRowOpen, toggleRow } = useContext(CompanyExpandContext);
+  const key = rowKey(row);
+  const isExpanded = isRowOpen(row);
+  const detailsId = `company-sources-${key}`;
+  return (
+    <button
+      type="button"
+      aria-expanded={isExpanded}
+      aria-controls={isExpanded ? detailsId : undefined}
+      onClick={() => toggleRow(row)}
+      className="flex items-start gap-1.5 text-left font-semibold text-ink hover:text-accent rounded-item cursor-pointer"
+    >
+      <ChevronDown
+        aria-hidden
+        className={`size-3.5 mt-1 shrink-0 text-ink-muted motion-slide motion-reduce:transition-none ${
+          isExpanded ? "rotate-180" : "-rotate-90"
+        }`}
+      />
+      <span>{row.name}</span>
+    </button>
+  );
+};
+
 /** Searchable Look-through Underlying Companies. */
 export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privacy: boolean }> = ({ data, privacy }) => {
-  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<{
+    key: string;
+    stocks?: UnderlyingStockDto[];
+  } | null>(null);
 
+  const isPositionalRow = (r: UnderlyingStockDto) => !(r.isin && !r.no_isin);
   // Without a real ISIN, two companies can share a name, or a code we can't read (the API keeps that
-  // code in `isin` and sets `no_isin`). Their place in the list tells them apart.
+  // code in `isin` and sets `no_isin`). Their place in the list tells them apart within one snapshot.
   const rowKey = (r: UnderlyingStockDto) =>
-    r.isin && !r.no_isin ? r.isin : `no-isin-${data.underlying_stocks.indexOf(r)}`;
+    isPositionalRow(r) ? `no-isin-${data.underlying_stocks.indexOf(r)}` : (r.isin as string);
+  const isRowOpen = (r: UnderlyingStockDto) =>
+    expanded !== null &&
+    (r.sources ?? []).length > 0 &&
+    expanded.key === rowKey(r) &&
+    (expanded.stocks === undefined || expanded.stocks === data.underlying_stocks);
+  const toggleRow = (r: UnderlyingStockDto) => {
+    if ((r.sources ?? []).length === 0) return;
+    const key = rowKey(r);
+    const positional = isPositionalRow(r);
+    setExpanded((prev) => {
+      const sameOpen =
+        prev !== null &&
+        prev.key === key &&
+        (prev.stocks === undefined || prev.stocks === data.underlying_stocks);
+      return sameOpen ? null : { key, stocks: positional ? data.underlying_stocks : undefined };
+    });
+  };
 
   const stockColumns = useMemo<ColumnDef<UnderlyingStockDto, unknown>[]>(
     () => [
@@ -25,28 +80,21 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         header: "Company",
         cell: ({ row }) => {
           const sources = row.original.sources ?? [];
-          const isExpanded = expandedKey === rowKey(row.original) && sources.length > 0;
           return (
-            <div className="flex items-start gap-1.5">
-              {sources.length > 0 && (
-                <ChevronDown
-                  aria-hidden
-                  className={`size-3.5 mt-1 shrink-0 text-ink-muted motion-slide motion-reduce:transition-none ${
-                    isExpanded ? "rotate-180" : "-rotate-90"
-                  }`}
-                />
-              )}
-              <div>
+            <div>
+              {sources.length > 0 ? (
+                <CompanyExpandButton row={row.original} />
+              ) : (
                 <div className="font-semibold">{row.original.name}</div>
-                <div className="font-mono-code text-xs text-ink-muted">
-                  {row.original.isin ?? "No ISIN"}
-                </div>
-                {row.original.note && (
-                  <div className="text-xs text-warning leading-snug max-w-[260px]">
-                    {row.original.note}
-                  </div>
-                )}
+              )}
+              <div className={`font-mono-code text-xs text-ink-muted ${sources.length > 0 ? "pl-5" : ""}`}>
+                {row.original.isin ?? "No ISIN"}
               </div>
+              {row.original.note && (
+                <div className={`text-xs text-warning leading-snug max-w-[260px] ${sources.length > 0 ? "pl-5" : ""}`}>
+                  {row.original.note}
+                </div>
+              )}
             </div>
           );
         },
@@ -123,7 +171,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         },
       },
     ],
-    [data.underlying_stocks, expandedKey, privacy]
+    [privacy]
   );
 
   return (
@@ -143,20 +191,20 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
         </div>
       </div>
 
+      <CompanyExpandContext.Provider value={{ rowKey, isRowOpen, toggleRow }}>
       <LedgerTable
         data={data.underlying_stocks}
         columns={stockColumns}
         searchPlaceholder="Search company, ISIN, sector, or fund…"
         numericColumnIds={["direct_pct", "fund_pct", "total_pct", "total_value"]}
         getRowId={rowKey}
-        onRowClick={(r) => {
-          if ((r.sources ?? []).length === 0) return;
-          const key = rowKey(r);
-          setExpandedKey((prev) => (prev === key ? null : key));
-        }}
-        isRowExpanded={(r) => expandedKey === rowKey(r) && (r.sources ?? []).length > 0}
+        isRowExpanded={isRowOpen}
         renderExpandedRow={(r) => (
-          <div className="py-2 px-3 space-y-1.5" data-testid="company-source-breakdown">
+          <div
+            id={`company-sources-${rowKey(r)}`}
+            className="py-2 px-3 space-y-1.5"
+            data-testid="company-source-breakdown"
+          >
             <div className="text-xs label-case tracking-wider font-semibold text-ink-muted">
               Exposure breakdown for {r.name}
             </div>
@@ -170,10 +218,10 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                     {s.source_kind === "direct" ? (
                       <Badge tone="accent">Direct holding</Badge>
                     ) : (
-                      <span className="text-ink truncate">{s.name}</span>
+                      <span className="text-ink break-words">{s.name}</span>
                     )}
                     {s.source_kind === "direct" && s.name !== r.name && (
-                      <span className="text-ink-muted text-xs truncate">{s.name}</span>
+                      <span className="text-ink-muted text-xs break-words">{s.name}</span>
                     )}
                   </div>
                   <div className="shrink-0 tabular-nums whitespace-nowrap">
@@ -229,13 +277,13 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
                           {r.isin && <span className="font-mono-code"> · {r.isin}</span>}
                         </div>
                         {sources.length > 0 ? (
-                          <ul className="space-y-0.5 pt-1 text-ink">
+                          <ul className="space-y-1 pt-1 text-ink">
                             {sources.map((s, idx) => (
                               <li
                                 key={`${s.source_kind}-${s.instrument_id ?? s.name}-${idx}`}
-                                className="flex items-baseline justify-between gap-2"
+                                className="flex items-start justify-between gap-x-3 gap-y-0.5"
                               >
-                                <span className="min-w-0 truncate">
+                                <span className="min-w-0 flex-1 break-words leading-snug">
                                   {s.source_kind === "direct" ? "Direct holding" : s.name}
                                 </span>
                                 <span className="shrink-0 tabular-nums whitespace-nowrap">
@@ -258,6 +306,7 @@ export const UnderlyingStocksTable: React.FC<{ data: LookThroughResponse; privac
           </Card>
         )}
       />
+      </CompanyExpandContext.Provider>
     </section>
   );
 };
