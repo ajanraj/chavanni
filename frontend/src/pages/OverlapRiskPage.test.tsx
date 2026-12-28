@@ -516,3 +516,92 @@ describe("OverlapRiskPage per-company source breakdown", () => {
     expect(screen.getByTestId("underlying-companies-cards").textContent).not.toMatch(/₹\d/);
   });
 });
+
+describe("OverlapRiskPage compact formatting", () => {
+  it("compacts coverage headline, strip, and KPIs while keeping tables exact", () => {
+    const data = lookThrough({
+      total_value: "38369815.20",
+      covered_value: "35201215.20",
+      not_in_shares_value: "45230.40",
+      uncovered_value: "3168600.00",
+      coverage_pct: "91.7",
+      effective_stocks: "18.4",
+      top_10_concentration_pct: "54.2",
+      estimated_annual_commission_drag: "13536.00",
+      uncovered_holdings: [
+        {
+          instrument_id: 10,
+          name: "Sample Bond Fund",
+          isin: "INF000000010",
+          kind: "mutual_fund",
+          asset_class: "Debt",
+          value: "3168600.00",
+          reason_code: "not_equity",
+          reason_label: "Not equity",
+          reason_detail: null,
+          disclosure_month: null,
+        },
+      ],
+      underlying_stocks: [
+        {
+          isin: "INE000000001",
+          name: "Sample Bank Ltd",
+          sector: "Financial Services",
+          market_cap: "Large Cap",
+          direct_value: "1760000.00",
+          fund_value: "3625000.00",
+          direct_pct: "5.0",
+          fund_pct: "10.3",
+          total_pct: "15.3",
+          total_value: "5385000.00",
+          via_names: ["Sample Flexi Cap"],
+          no_isin: false,
+          note: null,
+        },
+      ],
+      plan_audit: [
+        {
+          ...fund(20, "regular", "1805000.00"),
+          scheme_name: "Sample Regular ELSS",
+          regular_ter: "1.80",
+          direct_ter: "1.05",
+          estimated_annual_drag: "13536.00",
+        },
+      ],
+    });
+
+    const { rerender } = render(
+      <OverlapRiskPage data={data} privacy={false} themeKey="light" />
+    );
+
+    const coveredEls = screen.getAllByText("₹3.52 Cr");
+    expect(coveredEls.length).toBe(3);
+    for (const el of coveredEls) {
+      expect(el.getAttribute("title")).toBe("₹3,52,01,215");
+    }
+
+    expect(screen.getByText("₹3.84 Cr").getAttribute("title")).toBe("₹3,83,69,815");
+    expect(screen.getByText("₹45,230").getAttribute("title")).toBeNull();
+    expect(screen.getByText("₹31.69 L").getAttribute("title")).toBe("₹31,68,600");
+    expect(screen.getAllByText("₹13,536").every((el) => el.getAttribute("title") === null)).toBe(
+      true
+    );
+
+    // Table rows and phone cards remain exact.
+    expect(screen.getAllByText("₹31,68,600.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("₹53,85,000").length).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText("₹18,05,000").every((el) => el.getAttribute("title") === null)
+    ).toBe(true);
+
+    // Annual extra cost >= ₹1 L compacts with an exact hover tooltip.
+    rerender(
+      <OverlapRiskPage
+        data={{ ...data, estimated_annual_commission_drag: "150000" }}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByText("₹1.50 L").getAttribute("title")).toBe("₹1,50,000");
+  });
+});
