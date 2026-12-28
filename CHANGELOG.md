@@ -9,6 +9,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Exit-load terms in Tax harvesting:** each mutual fund suggestion shows the fund's published exit-load terms word for word, with their source and date, or why they aren't shown. The estimate still doesn't include exit load. Suggested by [pveleneni](https://github.com/pveleneni) (#484).
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 - **Look-through ETF overlap and Top pairs view:** disclosed ETFs now appear alongside mutual funds in pairwise overlap (using the same Σ min(wA, wB) formula and ≥40% Summary warning), and you can switch between the full **Matrix** and a ranked **Top pairs** list, by [Kaarthik Rao Bekal Radhakrishna](https://github.com/karthikraobr) (#520).
+- **Look-through per-company source breakdown:** expand any underlying company to see the exact rupee amount and share held directly and through each fund or ETF, on desktop and phone (#509).
 
 ### Changed
 - **Inbox → To review** shows every request in the same order, without boxes inside boxes. Its buttons stay in one place, holdings and transactions in it are links, and on a phone it opens over the list. By [Vijay Singh](https://github.com/vijayksingh) (#498).

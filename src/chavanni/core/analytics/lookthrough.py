@@ -24,7 +24,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal, localcontext
 
 from chavanni.core.config import DEFAULT_STALENESS_DAYS
 from chavanni.core.ledger.disclosure_rows import (
@@ -135,6 +135,15 @@ _HYBRID_WORDS = (
 
 
 @dataclass(frozen=True, slots=True)
+class ExposureSource:
+    source_kind: str  # "direct" | "fund"
+    instrument_id: int | None
+    name: str
+    value: Decimal
+    pct_of_company: Decimal
+
+
+@dataclass(frozen=True, slots=True)
 class UnderlyingExposure:
     isin: str | None
     name: str
@@ -149,6 +158,7 @@ class UnderlyingExposure:
     via_names: tuple[str, ...]
     no_isin: bool = False
     note: str | None = None
+    sources: tuple[ExposureSource, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +281,7 @@ class _ExposureAcc:
     via_names: set[str] = field(default_factory=set)
     no_isin: bool = False
     note: str | None = None
+    source_values: dict[tuple[str, int | None, str], Decimal] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -595,22 +606,37 @@ def _disclosure_stale_limit(staleness_days: Mapping[str, int] | None) -> int:
 
 
 def _allocate_cents(value: Decimal, weights: list[Decimal]) -> list[Decimal]:
-    """Split a cent amount across weights; last slice keeps the rounding remainder."""
+    """Split a cent amount across weights using the largest-remainder method.
+
+    Preserves the exact total without piling rounding error onto the last slice: every
+    non-negative weight gets a non-negative share, zero weights stay zero, and negative
+    weights (such as payables) stay at or below zero.
+    """
     if not weights:
         return []
     if len(weights) == 1:
         return [value]
+    if value == ZERO:
+        return [ZERO] * len(weights)
     total_weight = sum(weights, ZERO)
     if total_weight <= ZERO:
         return [ZERO] * (len(weights) - 1) + [value]
-    out: list[Decimal] = []
-    allocated = ZERO
-    for w in weights[:-1]:
-        part = (value * w / total_weight).quantize(CENT, rounding=ROUND_HALF_UP)
-        out.append(part)
-        allocated += part
-    out.append(value - allocated)
-    return out
+    value_cents = int((value * HUNDRED).to_integral_value(rounding=ROUND_HALF_UP))
+    floors: list[int] = []
+    remainders: list[tuple[Decimal, int]] = []
+    for idx, w in enumerate(weights):
+        exact = Decimal(value_cents) * w / total_weight
+        floor_c = int(exact.to_integral_value(rounding=ROUND_FLOOR))
+        floors.append(floor_c)
+        remainders.append((exact - Decimal(floor_c), idx))
+    rem = value_cents - sum(floors)
+    if rem > 0:
+        for frac, idx in sorted(remainders, key=lambda item: (-item[0], item[1])):
+            if rem == 0 or frac <= ZERO:
+                break
+            floors[idx] += 1
+            rem -= 1
+    return [Decimal(c) / HUNDRED for c in floors]
 
 
 def _make_uncovered(
@@ -851,6 +877,8 @@ def _analyze_base(
                     note=note,
                 )
                 acc.direct_value += value
+                src_key = ("direct", h.instrument_id, h.name)
+                acc.source_values[src_key] = acc.source_values.get(src_key, ZERO) + value
                 continue
 
             uncovered_value += value
@@ -1076,6 +1104,8 @@ def _analyze_base(
                     via=h.name,
                 )
                 acc.fund_value += contrib
+                src_key = ("fund", h.instrument_id, h.name)
+                acc.source_values[src_key] = acc.source_values.get(src_key, ZERO) + contrib
             elif kind_name == "trust":
                 trust_value_total += contrib
             else:
@@ -1271,6 +1301,7 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                     via_names=set(acc.via_names),
                     no_isin=acc.no_isin,
                     note=acc.note,
+                    source_values=dict(acc.source_values),
                 )
             else:
                 prev.direct_value += acc.direct_value
@@ -1279,6 +1310,8 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                 prev.sector = prev.sector or acc.sector
                 prev.market_cap = prev.market_cap or acc.market_cap
                 prev.note = prev.note or acc.note
+                for skey, sval in acc.source_values.items():
+                    prev.source_values[skey] = prev.source_values.get(skey, ZERO) + sval
     return _BaseAnalysis(
         total_value=total_value,
         covered_value=covered_value,
@@ -1528,6 +1561,21 @@ def _compute_look_through(
     company_total = sum((val for _, val in exposure_values), ZERO)
     underlying: list[UnderlyingExposure] = []
     for acc, total_val in exposure_values:
+        sources = tuple(
+            ExposureSource(
+                source_kind=skind,
+                instrument_id=inst_id,
+                name=sname,
+                value=sval,
+                pct_of_company=_pct(sval / total_val * HUNDRED)
+                if total_val > ZERO
+                else Decimal("0.0"),
+            )
+            for (skind, inst_id, sname), sval in sorted(
+                ((k, v) for k, v in acc.source_values.items() if v > ZERO),
+                key=lambda kv: (-kv[1], kv[0][0], kv[0][2], kv[0][1] or 0),
+            )
+        )
         underlying.append(
             UnderlyingExposure(
                 isin=acc.isin,
@@ -1549,6 +1597,7 @@ def _compute_look_through(
                 via_names=tuple(sorted(acc.via_names)),
                 no_isin=acc.no_isin,
                 note=acc.note,
+                sources=sources,
             )
         )
     underlying.sort(key=lambda u: (-u.total_value, u.isin or "", u.name))
@@ -1725,6 +1774,16 @@ def lookthrough_payload(lt: LookThroughReport) -> dict[str, object]:
                 "via_names": list(u.via_names),
                 "no_isin": u.no_isin,
                 "note": u.note,
+                "sources": [
+                    {
+                        "source_kind": s.source_kind,
+                        "instrument_id": s.instrument_id,
+                        "name": s.name,
+                        "value": f"{to_paisa(s.value):.2f}",
+                        "pct_of_company": _pct_text(s.pct_of_company),
+                    }
+                    for s in u.sources
+                ],
             }
             for u in lt.underlying_stocks
         ],

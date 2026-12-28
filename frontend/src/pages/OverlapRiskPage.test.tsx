@@ -246,3 +246,99 @@ describe("OverlapRiskPage pairwise overlap views", () => {
     expect(screen.queryByRole("button", { name: "Top pairs" })).toBeNull();
   });
 });
+
+describe("OverlapRiskPage per-company source breakdown", () => {
+  const sampleStocks: LookThroughResponse["underlying_stocks"] = [
+    {
+      isin: "INE040A01034",
+      name: "HDFC Bank Ltd",
+      sector: "Financial Services",
+      market_cap: "Large Cap",
+      direct_value: "1000.00",
+      fund_value: "2500.00",
+      total_value: "3500.00",
+      direct_pct: "28.6",
+      fund_pct: "71.4",
+      total_pct: "100.0",
+      via_names: ["Alpha Flexi Cap"],
+      no_isin: false,
+      note: null,
+      sources: [
+        {
+          source_kind: "fund",
+          instrument_id: 10,
+          name: "Alpha Flexi Cap",
+          value: "2500.00",
+          pct_of_company: "71.4",
+        },
+        {
+          source_kind: "direct",
+          instrument_id: 1,
+          name: "HDFC Bank Ltd",
+          value: "1000.00",
+          pct_of_company: "28.6",
+        },
+      ],
+    },
+  ];
+
+  it("expands and collapses a company row and masks rupee amounts in privacy mode", () => {
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sampleStocks })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const row = screen.getByRole("row", { name: /HDFC Bank Ltd/ });
+    expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
+
+    fireEvent.click(row);
+    const breakdown = screen.getByTestId("company-source-breakdown");
+    expect(breakdown.textContent).toContain("Alpha Flexi Cap");
+    expect(breakdown.textContent).toContain("Direct holding");
+    expect(breakdown.textContent).toContain("₹2,500.00");
+    expect(breakdown.textContent).toContain("₹1,000.00");
+    expect(breakdown.textContent).toContain("71.4% of exposure");
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sampleStocks })}
+        privacy={true}
+        themeKey="light"
+      />
+    );
+    const masked = screen.getByTestId("company-source-breakdown");
+    expect(masked.textContent).not.toMatch(/₹\d/);
+    expect(masked.textContent).toContain("71.4% of exposure");
+
+    fireEvent.click(screen.getByRole("row", { name: /INE040A01034/ }));
+    expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
+  });
+
+  it("renders per-source amounts in phone cards and masks them in privacy mode", () => {
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sampleStocks })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const cards = screen.getByTestId("underlying-companies-cards");
+    expect(cards.textContent).toContain("Alpha Flexi Cap");
+    expect(cards.textContent).toContain("Direct holding");
+    expect(cards.textContent).toContain("₹2,500.00");
+    expect(cards.textContent).toContain("₹1,000.00");
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sampleStocks })}
+        privacy={true}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByTestId("underlying-companies-cards").textContent).not.toMatch(/₹\d/);
+  });
+});
