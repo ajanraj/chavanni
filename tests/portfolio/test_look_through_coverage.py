@@ -2313,3 +2313,102 @@ def test_plan_audit_names_what_a_partial_total_leaves_out(tmp_path: Path) -> Non
     assert earlier.estimated_annual_commission_drag is None
     assert earlier.expense_ratio_source is None
     conn.close()
+
+
+def test_etf_overlap_in_matrix_mcp_and_risk_notes(tmp_path: Path) -> None:
+    cfg, conn = _setup(tmp_path)
+    _pan(conn, PAN_A, "Primary")
+    mf_acc = _account(conn, PAN_A, external_id="MF-1", kind="mf_folio")
+    demat_acc = _account(conn, PAN_A, external_id="DM-1", kind="demat")
+
+    fund = _inst(
+        conn,
+        kind="mutual_fund",
+        isin="INF000A09001",
+        name="Alpha Flexi Cap - Direct Growth",
+        category="Equity Scheme",
+        sub_category="Flexi Cap Fund",
+    )
+    etf = _inst(
+        conn,
+        kind="etf",
+        isin="INF000A09002",
+        name="Beta Nifty ETF",
+        category="Exchange Traded Funds (ETFs)",
+        sub_category="Equity ETF",
+    )
+    _event(conn, mf_acc, fund, "100", "100")
+    _price(conn, fund, "100")
+    _event(conn, demat_acc, etf, "50", "100")
+    _price(conn, etf, "100")
+
+    # Shared: HDFC min(30, 25)=25 + INFY min(20, 25)=20 => 45.0% overlap across 2 common stocks.
+    # Hedged/non-share rows must not enter overlap.
+    _disclosure(conn, fund, [(HDFC, "HDFC Bank Ltd", "30"), (INFY, "Infosys Ltd", "20"), (TCS, "TCS Ltd", "50")])
+    _disclosure(conn, etf, [(HDFC, "HDFC Bank Ltd", "25"), (INFY, "Infosys Ltd", "25"), (RELIANCE, "Reliance Industries", "40")])
+    _disclosure(conn, etf, [(TCS, "TCS Ltd Future", "10")], hedged=True)
+
+    ledger = load_ledger(conn, as_of=TODAY)
+    lt = compute_look_through(ledger, pan=PAN_A)
+    pair = next(c for c in lt.overlap_matrix if c.scheme_a_id == fund and c.scheme_b_id == etf)
+    assert pair.overlap_pct == Decimal("45.0")
+    assert pair.common_stocks == 2
+
+    # REST API and MCP agree verbatim, including high_overlap_pairs.
+    with _client(cfg, conn) as client:
+        api = client.get("/api/analytics/look-through").json()
+    mcp = _mcp(cfg, "get_look_through", {"min_overlap_pct": 40.0})
+    assert api["overlap_matrix"] == mcp["overlap_matrix"]
+    assert mcp["high_overlap_pairs"] == [
+        {
+            "scheme_a": "Alpha Flexi Cap - Direct Growth",
+            "scheme_b": "Beta Nifty ETF",
+            "overlap_pct": "45.0",
+            "common_stocks": 2,
+        }
+    ]
+
+    # Summary risk note warns on >=40% MF/ETF overlap and stays dismissed inside the same 10-point band.
+    ids = pan_ids(conn)
+    notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=ids, pan=PAN_A, lookthrough=lt)
+    overlap_note = next(n for n in notes if n.note_key.startswith("overlap:high:"))
+    assert overlap_note.severity == "warning"
+    assert overlap_note.title == "High fund/ETF overlap (45.0%)"
+    assert overlap_note.body == "Alpha Flexi Cap - Direct Growth and Beta Nifty ETF share 2 stocks."
+    assert overlap_note.link_path == "/overlap"
+    assert overlap_note.link_label == "Inspect overlap"
+
+    hidden = compute_risk_notes(
+        ledger,
+        cfg,
+        dismissed={overlap_note.note_key: ("dismiss", None)},
+        pan_ids=ids,
+        pan=PAN_A,
+        lookthrough=lt,
+    )
+    assert not any(n.note_key.startswith("overlap:high:") for n in hidden)
+
+    # Shift overlap slightly within 40-49.9% band: dismissal remains effective.
+    with write_tx(conn):
+        conn.execute(
+            "UPDATE mf_portfolio_holdings SET weight = '28' WHERE scheme_id = ? AND holding_isin = ? AND is_hedged = 0",
+            (etf, HDFC),
+        )
+        conn.execute(
+            "UPDATE mf_portfolio_holdings SET weight = '37' WHERE scheme_id = ? AND holding_isin = ? AND is_hedged = 0",
+            (etf, RELIANCE),
+        )
+    ledger_band = load_ledger(conn, as_of=TODAY)
+    lt_band = compute_look_through(ledger_band, pan=PAN_A)
+    pair_band = next(c for c in lt_band.overlap_matrix if c.scheme_a_id == fund and c.scheme_b_id == etf)
+    assert pair_band.overlap_pct == Decimal("48.0")
+    still_hidden = compute_risk_notes(
+        ledger_band,
+        cfg,
+        dismissed={overlap_note.note_key: ("dismiss", None)},
+        pan_ids=ids,
+        pan=PAN_A,
+        lookthrough=lt_band,
+    )
+    assert not any(n.note_key.startswith("overlap:high:") for n in still_hidden)
+    conn.close()

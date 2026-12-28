@@ -1,4 +1,4 @@
-"""VRO-grade Look-through portfolio analysis, SEBI Feb-2026 MF overlap, and Plan Audit.
+"""VRO-grade Look-through portfolio analysis, pairwise fund/ETF overlap, and Plan Audit.
 
 Issue #19 adds one look-through coverage base:
 - the base is every share, ETF and mutual fund holding in scope at market value (SGB, EPF, PPF,
@@ -292,7 +292,7 @@ def overlap(
     a: list[MfHoldingRow],
     b: list[MfHoldingRow],
 ) -> tuple[Decimal, int]:
-    """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), company shares only."""
+    """SEBI Feb-2026 overlap formula: Σ min(wA_i, wB_i), company shares only (used for MFs and ETFs)."""
     with localcontext() as ctx:
         ctx.prec = 120
         ctx.Emax = 999_999_999
@@ -1587,29 +1587,29 @@ def _compute_look_through(
     total_cost = ZERO if all_direct else (sum(costs, ZERO) if costs else None)
     ratio_dates = [p.ter_date for p in plan_audit if p.ter_date is not None]
 
-    # 4. Pairwise MF overlap matrix (opened mutual funds with listed company shares).
-    covered_mf = [
+    # 4. Pairwise fund/ETF overlap matrix (opened mutual funds and ETFs with listed company shares).
+    covered_schemes = [
         f
         for f in base.funds
-        if f.kind == "mutual_fund"
+        if f.kind in ("mutual_fund", "etf")
         and f.status in ("covered", "partial")
         and f.disclosure_month is not None
         and (f.share_weight_pct or ZERO) > ZERO
     ]
-    mf_latest_rows = {
+    scheme_latest_rows = {
         f.instrument_id: _latest_month_rows(
             ledger.mf_holdings.get(f.instrument_id, []), as_of=ledger.as_of
         )
-        for f in covered_mf
+        for f in covered_schemes
     }
     overlap_matrix: list[OverlapCell] = []
-    for i in range(len(covered_mf)):
-        a = covered_mf[i]
-        for j in range(len(covered_mf)):
-            b = covered_mf[j]
+    for i in range(len(covered_schemes)):
+        a = covered_schemes[i]
+        for j in range(len(covered_schemes)):
+            b = covered_schemes[j]
             pct, cnt = overlap(
-                mf_latest_rows[a.instrument_id],
-                mf_latest_rows[b.instrument_id],
+                scheme_latest_rows[a.instrument_id],
+                scheme_latest_rows[b.instrument_id],
             )
             overlap_matrix.append(
                 OverlapCell(
