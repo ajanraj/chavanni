@@ -1,0 +1,26 @@
+name: PR checklist
+
+# Separate from ci.yml so that ticking the box doesn't rerun the whole suite.
+# pull_request_target runs this file from main, so a PR can't change its own check and a first-time
+# contributor sees the result without waiting for approval. Never check out or run PR code here.
+on:
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  checklist:
+    name: Author checklist
+    if: github.event.pull_request.user.login != github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check that the author has read every change
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          if ! grep -qiE "^- \[x\] I've read every change and can explain it" <<<"$BODY"; then
+            echo "::error::Read your changes, then tick \"I've read every change and can explain it\" in the PR description. If the line is missing, copy it from .github/pull_request_template.md."
+            exit 1
+          fi
