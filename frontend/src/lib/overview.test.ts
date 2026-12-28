@@ -29,4 +29,18 @@ describe("fmtCompactInr", () => {
     expect(fmtCompactInr(-9999999, false)).toBe("−₹1.00 Cr");
     expect(fmtCompactInr(9999999, true)).toBe("₹••••");
   });
+
+  it("rounds lakh and crore midpoints half-up to match Python", () => {
+    expect(fmtCompactInr(100499.99, false)).toBe("₹1.00 L");
+    expect(fmtCompactInr(100500, false)).toBe("₹1.01 L");
+    expect(fmtCompactInr(101500, false)).toBe("₹1.02 L");
+    expect(fmtCompactInr(125500, false)).toBe("₹1.26 L");
+    expect(fmtCompactInr(9999499.99, false)).toBe("₹99.99 L");
+    expect(fmtCompactInr(9999500, false)).toBe("₹1.00 Cr");
+    expect(fmtCompactInr(10049999.99, false)).toBe("₹1.00 Cr");
+    expect(fmtCompactInr(10050000, false)).toBe("₹1.01 Cr");
+    expect(fmtCompactInr(10150000, false)).toBe("₹1.02 Cr");
+    expect(fmtCompactInr(-100500, false)).toBe("−₹1.01 L");
+    expect(fmtCompactInr(-10050000, false)).toBe("−₹1.01 Cr");
+  });
 });

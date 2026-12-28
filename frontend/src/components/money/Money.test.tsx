@@ -26,6 +26,26 @@ describe("Money formatting", () => {
     expect(formatIndianNumber(99999.995, { compact: true, decimals: 2 })).toBe("1.00 L");
   });
 
+  it("rounds compact lakh and crore midpoints half-up to match Python", () => {
+    expect(formatIndianNumber(100499.99, { compact: true })).toBe("1.00 L");
+    expect(formatIndianNumber(100500, { compact: true })).toBe("1.01 L");
+    expect(formatIndianNumber(101500, { compact: true })).toBe("1.02 L");
+    expect(formatIndianNumber(125500, { compact: true })).toBe("1.26 L");
+    expect(formatIndianNumber(9999499.99, { compact: true })).toBe("99.99 L");
+    expect(formatIndianNumber(9999500, { compact: true })).toBe("1.00 Cr");
+    expect(formatIndianNumber(10049999.99, { compact: true })).toBe("1.00 Cr");
+    expect(formatIndianNumber(10050000, { compact: true })).toBe("1.01 Cr");
+    expect(formatIndianNumber(10150000, { compact: true })).toBe("1.02 Cr");
+    expect(formatIndianNumber(-100500, { compact: true })).toBe("1.01 L");
+    expect(formatIndianNumber(-10050000, { compact: true })).toBe("1.01 Cr");
+
+    const { rerender } = render(<Money value="-100500" privacy={false} compact />);
+    expect(screen.getByText("−₹1.01 L").getAttribute("title")).toBe("−₹1,00,500");
+
+    rerender(<Money value="-10050000" privacy={false} compact />);
+    expect(screen.getByText("−₹1.01 Cr").getAttribute("title")).toBe("−₹1,00,50,000");
+  });
+
   it("shows exact Indian-grouped tooltip titles only when abbreviated and not private", () => {
     const { rerender } = render(<Money value="35029667" privacy={false} compact />);
     expect(screen.getByText("₹3.50 Cr").getAttribute("title")).toBe("₹3,50,29,667");

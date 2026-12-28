@@ -254,7 +254,7 @@ export const OverviewAllocation: React.FC<{
                         <span className="text-2xs label-case tracking-wider text-ink-muted font-semibold">
                           Total
                         </span>
-                        <span className="text-sm font-semibold text-ink">
+                        <span className="pointer-events-auto text-sm font-semibold text-ink">
                           <Money value={data.net_worth} privacy={privacy} compact />
                         </span>
                       </div>

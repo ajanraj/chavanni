@@ -1,35 +1,7 @@
 import React from "react";
+import { formatIndianNumber } from "../../lib/indianFormat";
 
-export function formatIndianNumber(
-  num: number,
-  options: { decimals?: number; compact?: boolean } = {}
-): string {
-  const decimals = options.decimals ?? 0;
-  const abs = Math.abs(num);
-
-  if (options.compact) {
-    if (abs >= 1e7) {
-      return `${(abs / 1e7).toFixed(2)} Cr`;
-    }
-    if (abs >= 1e5) {
-      const lakhs = (abs / 1e5).toFixed(2);
-      if (Number(lakhs) >= 100) {
-        return `${(abs / 1e7).toFixed(2)} Cr`;
-      }
-      return `${lakhs} L`;
-    }
-    // Promote to L if rounding below ₹1 L reaches ₹1,00,000.
-    const factor = 10 ** decimals;
-    if (Math.round(abs * factor) / factor >= 1e5) {
-      return "1.00 L";
-    }
-  }
-
-  return abs.toLocaleString("en-IN", {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
-}
+export { formatIndianNumber };
 
 export interface MoneyProps {
   value: string | number | null | undefined;
