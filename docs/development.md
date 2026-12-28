@@ -15,11 +15,9 @@ pnpm --dir frontend build
 
 ## Worktrees
 
-When running multiple branches or coding agents side by side, give each task its own worktree instead of sharing the main checkout:
+When running multiple branches or coding agents side by side, give each task its own worktree instead of sharing the main checkout. Use **T3 Code worktree isolation** if available (`t3_worktree_handoff`, `delegate_task(..., isolation="worktree")`, or `t3_thread_launch` with `workspaceStrategy`); otherwise create a worktree directly with `git worktree add` in your preferred location. Then use `scripts/worktree.sh` to sync dependencies and manage cleanup:
 
 ```bash
-./scripts/worktree.sh create feat/my-change          # branch off origin/main + parallel offline dep sync
-./scripts/worktree.sh pr 123 [--bootstrap]           # detached worktree for reviewing PR #123 (no dep install until --bootstrap)
 ./scripts/worktree.sh bootstrap [--build]            # sync .venv, apps/imap-cas/.venv and frontend/node_modules in parallel
 ./scripts/worktree.sh status                         # list worktrees, dirty state and installed deps
 ./scripts/worktree.sh clean [--apply] [--all-detached]  # preview (or with --apply, remove) clean merged worktrees
