@@ -205,7 +205,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   }, [subTab]);
 
   useEffect(() => {
-    // The settings are cleared after a restore, so edits to the old ones go too.
+    // A restore or a switch to sample data clears the settings, so edits to the old ones go too.
     if (!summary) {
       setPrefDraft({});
       setCronDraft({});
