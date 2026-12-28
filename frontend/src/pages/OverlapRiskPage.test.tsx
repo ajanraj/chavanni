@@ -246,3 +246,273 @@ describe("OverlapRiskPage pairwise overlap views", () => {
     expect(screen.queryByRole("button", { name: "Top pairs" })).toBeNull();
   });
 });
+
+describe("OverlapRiskPage per-company source breakdown", () => {
+  const sampleStocks: LookThroughResponse["underlying_stocks"] = [
+    {
+      isin: "INE040A01034",
+      name: "HDFC Bank Ltd",
+      sector: "Financial Services",
+      market_cap: "Large Cap",
+      direct_value: "1000.00",
+      fund_value: "2500.00",
+      total_value: "3500.00",
+      direct_pct: "28.6",
+      fund_pct: "71.4",
+      total_pct: "100.0",
+      via_names: ["Alpha Flexi Cap"],
+      no_isin: false,
+      note: null,
+      sources: [
+        {
+          source_kind: "fund",
+          instrument_id: 10,
+          name: "Alpha Flexi Cap",
+          value: "2500.00",
+          pct_of_company: "71.4",
+        },
+        {
+          source_kind: "direct",
+          instrument_id: 1,
+          name: "HDFC Bank Ltd",
+          value: "1000.00",
+          pct_of_company: "28.6",
+        },
+      ],
+    },
+  ];
+
+  it("expands and collapses a company row via an accessible disclosure button and masks rupee amounts in privacy mode", () => {
+    const stocksWithoutSources: LookThroughResponse["underlying_stocks"] = [
+      ...sampleStocks,
+      {
+        isin: "INE002A01018",
+        name: "Reliance Industries Ltd",
+        sector: "Energy",
+        market_cap: "Large Cap",
+        direct_value: "500.00",
+        fund_value: "0.00",
+        total_value: "500.00",
+        direct_pct: "100.0",
+        fund_pct: "0.0",
+        total_pct: "100.0",
+        via_names: [],
+        no_isin: false,
+        note: null,
+        sources: [],
+      },
+    ];
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: stocksWithoutSources })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const toggle = screen.getByRole("button", { name: "HDFC Bank Ltd" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-controls")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reliance Industries Ltd" })).toBeNull();
+    expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
+
+    fireEvent.click(toggle);
+    const breakdown = screen.getByTestId("company-source-breakdown");
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(breakdown.id);
+    expect(breakdown.textContent).toContain("Alpha Flexi Cap");
+    expect(breakdown.textContent).toContain("Direct holding");
+    expect(breakdown.textContent).toContain("₹2,500.00");
+    expect(breakdown.textContent).toContain("₹1,000.00");
+    expect(breakdown.textContent).toContain("71.4% of exposure");
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: stocksWithoutSources })}
+        privacy={true}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("true");
+    const masked = screen.getByTestId("company-source-breakdown");
+    expect(masked.textContent).not.toMatch(/₹\d/);
+    expect(masked.textContent).toContain("71.4% of exposure");
+
+    fireEvent.click(screen.getByRole("button", { name: "HDFC Bank Ltd" }));
+    expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
+  });
+
+  it("clears positional expansion for no-ISIN rows on dataset refresh while keeping valid-ISIN expansion", () => {
+    const alpha: LookThroughResponse["underlying_stocks"][number] = {
+      isin: null,
+      name: "Company Alpha",
+      sector: "Financial Services",
+      market_cap: "Small Cap",
+      direct_value: "0.00",
+      fund_value: "1200.00",
+      total_value: "1200.00",
+      direct_pct: "0.0",
+      fund_pct: "100.0",
+      total_pct: "100.0",
+      via_names: ["Alpha Fund"],
+      no_isin: true,
+      note: "No ISIN on disclosure",
+      sources: [
+        {
+          source_kind: "fund",
+          instrument_id: 21,
+          name: "Alpha Fund",
+          value: "1200.00",
+          pct_of_company: "100.0",
+        },
+      ],
+    };
+    const beta: LookThroughResponse["underlying_stocks"][number] = {
+      isin: null,
+      name: "Company Beta",
+      sector: "Healthcare",
+      market_cap: "Small Cap",
+      direct_value: "0.00",
+      fund_value: "900.00",
+      total_value: "900.00",
+      direct_pct: "0.0",
+      fund_pct: "100.0",
+      total_pct: "100.0",
+      via_names: ["Beta Fund"],
+      no_isin: true,
+      note: "No ISIN on disclosure",
+      sources: [
+        {
+          source_kind: "fund",
+          instrument_id: 22,
+          name: "Beta Fund",
+          value: "900.00",
+          pct_of_company: "100.0",
+        },
+      ],
+    };
+
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: [alpha, beta, ...sampleStocks] })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const cardDetails = (name: string) => {
+      const cards = screen.getByTestId("underlying-companies-cards");
+      const article = Array.from(cards.querySelectorAll("article")).find((el) =>
+        el.textContent?.includes(name)
+      );
+      const details = article?.querySelector("details") ?? null;
+      expect(details).not.toBeNull();
+      return details as HTMLDetailsElement;
+    };
+
+    fireEvent.click(screen.getByRole("button", { name: "Company Alpha" }));
+    expect(screen.getByRole("button", { name: "Company Alpha" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("company-source-breakdown").textContent).toContain("Alpha Fund");
+    const alphaDetails = cardDetails("Company Alpha");
+    alphaDetails.open = true;
+    expect(alphaDetails.open).toBe(true);
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: [beta, alpha, ...sampleStocks] })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+    expect(screen.queryByTestId("company-source-breakdown")).toBeNull();
+    expect(screen.getByRole("button", { name: "Company Beta" }).getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("button", { name: "Company Alpha" }).getAttribute("aria-expanded")).toBe("false");
+    expect(cardDetails("Company Beta").open).toBe(false);
+    expect(cardDetails("Company Alpha").open).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Company Beta" }));
+    expect(screen.getByRole("button", { name: "Company Beta" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("company-source-breakdown").textContent).toContain("Beta Fund");
+
+    fireEvent.click(screen.getByRole("button", { name: "HDFC Bank Ltd" }));
+    expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("true");
+    const hdfcDetails = cardDetails("HDFC Bank Ltd");
+    hdfcDetails.open = true;
+    expect(hdfcDetails.open).toBe(true);
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: [...sampleStocks, beta, alpha] })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByRole("button", { name: "HDFC Bank Ltd" }).getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("company-source-breakdown").textContent).toContain("Alpha Flexi Cap");
+    expect(cardDetails("HDFC Bank Ltd").open).toBe(true);
+  });
+
+  it("renders wrapped per-source names and amounts in phone cards and masks them in privacy mode", () => {
+    const schemeA = "HDFC NIFTY 50 Index Fund - Direct Plan - Growth";
+    const schemeB = "HDFC NIFTY 50 Equal Weight Index Fund - Direct Plan - Growth";
+    const sharedPrefixStocks: LookThroughResponse["underlying_stocks"] = [
+      {
+        ...sampleStocks[0],
+        via_names: [schemeA, schemeB],
+        sources: [
+          {
+            source_kind: "fund",
+            instrument_id: 10,
+            name: schemeA,
+            value: "1500.00",
+            pct_of_company: "42.9",
+          },
+          {
+            source_kind: "fund",
+            instrument_id: 11,
+            name: schemeB,
+            value: "1000.00",
+            pct_of_company: "28.6",
+          },
+          {
+            source_kind: "direct",
+            instrument_id: 1,
+            name: "HDFC Bank Ltd",
+            value: "1000.00",
+            pct_of_company: "28.6",
+          },
+        ],
+      },
+    ];
+    const { rerender } = render(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sharedPrefixStocks })}
+        privacy={false}
+        themeKey="light"
+      />
+    );
+
+    const cards = screen.getByTestId("underlying-companies-cards");
+    expect(cards.textContent).toContain(schemeA);
+    expect(cards.textContent).toContain(schemeB);
+    expect(cards.textContent).toContain("Direct holding");
+    expect(cards.textContent).toContain("₹1,500.00");
+    expect(cards.textContent).toContain("₹1,000.00");
+
+    for (const label of [schemeA, schemeB]) {
+      const el = screen.getByText(label, { selector: "li span" });
+      expect(el.className).toContain("break-words");
+      expect(el.className).not.toContain("truncate");
+    }
+
+    rerender(
+      <OverlapRiskPage
+        data={lookThrough({ underlying_stocks: sharedPrefixStocks })}
+        privacy={true}
+        themeKey="light"
+      />
+    );
+    expect(screen.getByTestId("underlying-companies-cards").textContent).not.toMatch(/₹\d/);
+  });
+});
