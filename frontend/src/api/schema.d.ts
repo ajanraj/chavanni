@@ -6155,6 +6155,35 @@ export interface components {
             trust_units_value: string | null;
             /** Stocks Count */
             stocks_count: number;
+            /**
+             * Top Holdings
+             * @description Top disclosed company holdings (up to 15) inside this fund or ETF.
+             */
+            top_holdings?: components["schemas"]["FundTopHoldingDto"][];
+            /**
+             * Sector Breakdown
+             * @description Disclosed share-sector mix inside this fund or ETF (% of fund value).
+             */
+            sector_breakdown?: components["schemas"]["BreakdownSliceDto"][];
+        };
+        /** FundTopHoldingDto */
+        FundTopHoldingDto: {
+            /** Isin */
+            isin: string | null;
+            /** Name */
+            name: string;
+            /** Sector */
+            sector: string;
+            /**
+             * Weight Pct
+             * @description Share of the fund's market value (1 decimal).
+             */
+            weight_pct: string;
+            /**
+             * Value
+             * @description Rupee stake in this company held through the fund (2 decimals).
+             */
+            value: string;
         };
         /** FxRateEntryDto */
         FxRateEntryDto: {

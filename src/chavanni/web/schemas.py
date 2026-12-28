@@ -2635,6 +2635,22 @@ class UnderlyingStockDto(BaseModel):
     )
 
 
+class BreakdownSliceDto(BaseModel):
+    label: str
+    value: str
+    pct: str
+
+
+class FundTopHoldingDto(BaseModel):
+    isin: str | None
+    name: str
+    sector: str
+    weight_pct: str = Field(description="Share of the fund's market value (1 decimal).")
+    value: str = Field(
+        description="Rupee stake in this company held through the fund (2 decimals)."
+    )
+
+
 class FundLookThroughDto(BaseModel):
     instrument_id: int
     name: str
@@ -2662,6 +2678,14 @@ class FundLookThroughDto(BaseModel):
     trust_units_weight_pct: str | None = Field(description="Listed InvIT (23) / REIT (25) trust units weight; part of not in shares.")
     trust_units_value: str | None
     stocks_count: int
+    top_holdings: list[FundTopHoldingDto] = Field(
+        default_factory=list,
+        description="Top disclosed company holdings (up to 15) inside this fund or ETF.",
+    )
+    sector_breakdown: list[BreakdownSliceDto] = Field(
+        default_factory=list,
+        description="Disclosed share-sector mix inside this fund or ETF (% of fund value).",
+    )
 
 
 class UncoveredHoldingDto(BaseModel):
@@ -2686,12 +2710,6 @@ class OverlapCellDto(BaseModel):
     scheme_b_name: str
     overlap_pct: str
     common_stocks: int
-
-
-class BreakdownSliceDto(BaseModel):
-    label: str
-    value: str
-    pct: str
 
 
 class PlanAuditRowDto(BaseModel):
