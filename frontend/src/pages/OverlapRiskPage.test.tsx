@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { components } from "../api/schema";
 import { OverlapRiskPage } from "./OverlapRiskPage";
@@ -161,5 +161,88 @@ describe("OverlapRiskPage holdings without a value", () => {
 
     expect(container.textContent).toContain("+ 2 with no price (value unknown)");
     expect(container.textContent).toContain("+ 1 with no exchange rate (value unknown)");
+  });
+});
+
+describe("OverlapRiskPage pairwise overlap views", () => {
+  it("defaults to Matrix view and toggles to ranked Top pairs", () => {
+    page({
+      overlap_matrix: [
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Alpha Flexi Cap",
+          scheme_b_id: 1,
+          scheme_b_name: "Alpha Flexi Cap",
+          overlap_pct: "100.0",
+          common_stocks: 10,
+        },
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Alpha Flexi Cap",
+          scheme_b_id: 2,
+          scheme_b_name: "Beta Nifty ETF",
+          overlap_pct: "45.0",
+          common_stocks: 5,
+        },
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Alpha Flexi Cap",
+          scheme_b_id: 3,
+          scheme_b_name: "Gamma Midcap Fund",
+          overlap_pct: "25.0",
+          common_stocks: 3,
+        },
+        {
+          scheme_a_id: 2,
+          scheme_a_name: "Beta Nifty ETF",
+          scheme_b_id: 3,
+          scheme_b_name: "Gamma Midcap Fund",
+          overlap_pct: "10.0",
+          common_stocks: 1,
+        },
+      ],
+    });
+
+    expect(screen.getByText("Fund & ETF Pairwise Overlap (Σ min(wA, wB))")).toBeTruthy();
+    expect(screen.queryByTestId("overlap-pairs-table")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Top pairs" }));
+    const pairsTable = screen.getByTestId("overlap-pairs-table");
+    const rows = pairsTable.querySelectorAll("tbody tr");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].textContent).toContain("Beta Nifty ETF");
+    expect(rows[0].textContent).toContain("45.0%");
+    expect(rows[0].textContent).toContain("5");
+    expect(rows[1].textContent).toContain("25.0%");
+    expect(rows[2].textContent).toContain("10.0%");
+
+    fireEvent.click(screen.getByRole("button", { name: "Matrix" }));
+    expect(screen.queryByTestId("overlap-pairs-table")).toBeNull();
+  });
+
+  it("omits the view toggle when no distinct pairs overlap", () => {
+    page({
+      overlap_matrix: [
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Alpha Flexi Cap",
+          scheme_b_id: 1,
+          scheme_b_name: "Alpha Flexi Cap",
+          overlap_pct: "100.0",
+          common_stocks: 10,
+        },
+        {
+          scheme_a_id: 1,
+          scheme_a_name: "Alpha Flexi Cap",
+          scheme_b_id: 2,
+          scheme_b_name: "Beta Gold-Free ETF",
+          overlap_pct: "0.0",
+          common_stocks: 0,
+        },
+      ],
+    });
+
+    expect(screen.getByText("Fund & ETF Pairwise Overlap (Σ min(wA, wB))")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Top pairs" })).toBeNull();
   });
 });

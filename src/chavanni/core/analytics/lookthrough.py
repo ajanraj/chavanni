@@ -1,4 +1,4 @@
-"""VRO-grade Look-through portfolio analysis, SEBI Feb-2026 MF overlap, and Plan Audit.
+"""VRO-grade Look-through portfolio analysis, pairwise fund/ETF overlap, and Plan Audit.
 
 Issue #19 adds one look-through coverage base:
 - the base is every share, ETF and mutual fund holding in scope at market value (SGB, EPF, PPF,
@@ -288,30 +288,44 @@ class _BaseAnalysis:
     unvalued: dict[int, QualityReason] = field(default_factory=dict)
 
 
-def overlap(
+def _share_weights(rows: list[MfHoldingRow]) -> dict[str, Decimal]:
+    """Sum disclosed equity-share weights by valid ISIN once per scheme."""
+    weights: dict[str, Decimal] = {}
+    for r in rows:
+        isin = _valid_isin(r.holding_isin)
+        if not isin or _classify_disclosure_row(r) != "share":
+            continue
+        prev = weights.get(isin)
+        weights[isin] = r.weight if prev is None else prev + r.weight
+    return weights
+
+
+def _overlap_from_weights(
+    wa: Mapping[str, Decimal],
+    wb: Mapping[str, Decimal],
+) -> tuple[Decimal, int]:
+    """Compute (overlap_pct, common_stock_count) from precomputed share weight maps."""
+    smaller, larger = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    total = ZERO
+    common = 0
+    for isin, w in smaller.items():
+        other = larger.get(isin)
+        if other is not None:
+            total += min(w, other)
+            common += 1
+    return min(HUNDRED, total).quantize(Decimal("0.1")), common
+
+
+def overlap(  # noqa: V103 -- public look-through helper kept for direct callers and tests
     a: list[MfHoldingRow],
     b: list[MfHoldingRow],
 ) -> tuple[Decimal, int]:
-    """SEBI Feb-2026 mutual fund overlap formula: Σ min(wA_i, wB_i), company shares only."""
+    """SEBI Feb-2026 overlap formula: Σ min(wA_i, wB_i), company shares only (used for MFs and ETFs)."""
     with localcontext() as ctx:
         ctx.prec = 120
         ctx.Emax = 999_999_999
         ctx.Emin = -999_999_999
-        wa: dict[str, Decimal] = defaultdict(Decimal)
-        for r in a:
-            isin = _valid_isin(r.holding_isin)
-            if not isin or _classify_disclosure_row(r) != "share":
-                continue
-            wa[isin] += r.weight
-        wb: dict[str, Decimal] = defaultdict(Decimal)
-        for r in b:
-            isin = _valid_isin(r.holding_isin)
-            if not isin or _classify_disclosure_row(r) != "share":
-                continue
-            wb[isin] += r.weight
-        common = set(wa.keys()) & set(wb.keys())
-        total = sum((min(wa[k], wb[k]) for k in common), ZERO)
-        return min(HUNDRED, total).quantize(Decimal("0.1")), len(common)
+        return _overlap_from_weights(_share_weights(a), _share_weights(b))
 
 
 def effective_stocks(weights_fraction: list[Decimal]) -> Decimal | None:
@@ -1587,30 +1601,36 @@ def _compute_look_through(
     total_cost = ZERO if all_direct else (sum(costs, ZERO) if costs else None)
     ratio_dates = [p.ter_date for p in plan_audit if p.ter_date is not None]
 
-    # 4. Pairwise MF overlap matrix (opened mutual funds with listed company shares).
-    covered_mf = [
+    # 4. Pairwise fund/ETF overlap matrix (opened mutual funds and ETFs with listed company shares).
+    covered_schemes = [
         f
         for f in base.funds
-        if f.kind == "mutual_fund"
+        if f.kind in ("mutual_fund", "etf")
         and f.status in ("covered", "partial")
         and f.disclosure_month is not None
         and (f.share_weight_pct or ZERO) > ZERO
     ]
-    mf_latest_rows = {
-        f.instrument_id: _latest_month_rows(
-            ledger.mf_holdings.get(f.instrument_id, []), as_of=ledger.as_of
-        )
-        for f in covered_mf
-    }
-    overlap_matrix: list[OverlapCell] = []
-    for i in range(len(covered_mf)):
-        a = covered_mf[i]
-        for j in range(len(covered_mf)):
-            b = covered_mf[j]
-            pct, cnt = overlap(
-                mf_latest_rows[a.instrument_id],
-                mf_latest_rows[b.instrument_id],
+    scheme_weights = [
+        _share_weights(
+            _latest_month_rows(
+                ledger.mf_holdings.get(f.instrument_id, []), as_of=ledger.as_of
             )
+        )
+        for f in covered_schemes
+    ]
+    pair_results: dict[tuple[int, int], tuple[Decimal, int]] = {}
+    for i in range(len(covered_schemes)):
+        wa = scheme_weights[i]
+        pair_results[(i, i)] = (
+            min(HUNDRED, sum(wa.values(), ZERO)).quantize(Decimal("0.1")),
+            len(wa),
+        )
+        for j in range(i + 1, len(covered_schemes)):
+            pair_results[(i, j)] = _overlap_from_weights(wa, scheme_weights[j])
+    overlap_matrix: list[OverlapCell] = []
+    for i, a in enumerate(covered_schemes):
+        for j, b in enumerate(covered_schemes):
+            pct, cnt = pair_results[(i, j) if i <= j else (j, i)]
             overlap_matrix.append(
                 OverlapCell(
                     scheme_a_id=a.instrument_id,
