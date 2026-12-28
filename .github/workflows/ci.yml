@@ -331,26 +331,56 @@ jobs:
           $ErrorActionPreference = "Stop"
           $env:CHAVANNI_DATA_DIR = Join-Path $env:RUNNER_TEMP "chavanni-win-data"
           $env:CHAVANNI_CONFIG_DIR = Join-Path $env:RUNNER_TEMP "chavanni-win-config"
-          $proc = Start-Process -FilePath "uv" -ArgumentList @("run", "chavanni", "start", "--no-browser", "--port", "18765") -PassThru -NoNewWindow
-          try {
-            $healthy = $false
-            for ($i = 0; $i -lt 45; $i++) {
-              try {
-                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18765/api/health" -Headers @{ Host = "chavanni.localhost:18765" } -TimeoutSec 2
-                if ($resp) { $healthy = $true; break }
-              } catch {
-                Start-Sleep -Seconds 1
-              }
-            }
-            if (-not $healthy) {
-              throw "Chavanni did not become healthy on Windows within 45s"
-            }
-          } finally {
-            if (-not $proc.HasExited) {
-              Stop-Process -Id $proc.Id -Force
-              $proc.WaitForExit(10000) | Out-Null
-            }
-          }
+          @'
+          import signal
+          import subprocess
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          def health_ok() -> bool:
+              req = urllib.request.Request(
+                  "http://127.0.0.1:18765/api/health",
+                  headers={"Host": "chavanni.localhost:18765"},
+              )
+              try:
+                  with urllib.request.urlopen(req, timeout=2) as resp:
+                      return resp.status == 200
+              except (urllib.error.URLError, TimeoutError, OSError):
+                  return False
+
+          proc = subprocess.Popen(
+              [sys.executable, "-m", "chavanni", "start", "--no-browser", "--port", "18765"],
+              creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+          )
+          try:
+              for _ in range(45):
+                  if health_ok():
+                      break
+                  if proc.poll() is not None:
+                      raise SystemExit(f"chavanni exited early with code {proc.returncode}")
+                  time.sleep(1)
+              else:
+                  raise SystemExit("Chavanni did not become healthy on Windows within 45s")
+
+              if hasattr(signal, "CTRL_BREAK_EVENT"):
+                  proc.send_signal(signal.CTRL_BREAK_EVENT)
+              else:
+                  proc.terminate()
+              proc.wait(timeout=15)
+
+              for _ in range(10):
+                  if not health_ok():
+                      break
+                  time.sleep(0.5)
+              else:
+                  raise SystemExit("Chavanni /api/health is still reachable after shutdown")
+          finally:
+              if proc.poll() is None:
+                  proc.kill()
+                  proc.wait(timeout=10)
+          '@ | .\.venv\Scripts\python.exe -
 
   # The only check `main` requires. It always runs, because GitHub counts a skipped check as passed.
   ci-passed:
