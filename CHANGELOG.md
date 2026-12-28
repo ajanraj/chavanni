@@ -8,6 +8,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **INDmoney US stocks import:** upload the US Stocks Transaction Report as downloaded; a bundled broker recipe reads it in dollars. Recipes can now say `currency = "USD"`, by [shikharvaish28](https://github.com/shikharvaish28) (#478).
 - **Exit-load terms in Tax harvesting:** each mutual fund suggestion shows the fund's published exit-load terms word for word, with their source and date, or why they aren't shown. The estimate still doesn't include exit load. Suggested by [pveleneni](https://github.com/pveleneni) (#484).
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
+- **Dividends announced on shares you held:** a new list under **Tax → Dividends & Interest** shows dividends from NSE's daily files for shares you held before the ex-date, and which ones aren't in your ledger yet. Enter the date received to add one or several at once. It starts from the first file read after you update, by [Rakshith Nettar](https://github.com/RakshithNM) (#381).
 
 ### Fixed
 - **Figures in tables** now line up: units, gains and returns in Holdings, NPS and the asset allocation summary, and the total row in the Glaze and Quartz themes. By [Vijay Singh](https://github.com/vijayksingh) (#516).
