@@ -2550,9 +2550,11 @@ def test_allocate_cents_never_negative_and_preserves_sources_sum(tmp_path: Path)
     assert unrounded_mixed[0] >= Decimal("0") and unrounded_mixed[1] >= Decimal("0")
     assert unrounded_mixed[2] <= Decimal("0")
 
-    # End-to-end tiny ₹0.10 fund across 20 equal-weight shares: no negative source or exposure.
+    # End-to-end tiny ₹0.10 fund across 20 equal-weight shares: no negative source or exposure,
+    # and a direct holding whose fund slice rounds to ₹0.00 does not list the fund in via_names.
     _cfg, conn = _setup(tmp_path)
     _pan(conn, PAN_A, "Primary")
+    demat = _account(conn, PAN_A, external_id="DEMAT-TINY", kind="demat")
     mf_acc = _account(conn, PAN_A, external_id="MF-TINY", kind="mf_folio")
     tiny_fund = _inst(
         conn,
@@ -2569,14 +2571,23 @@ def test_allocate_cents_never_negative_and_preserves_sources_sum(tmp_path: Path)
         tiny_fund,
         [(f"INE{i:03d}A01011", f"Equal Co {i:02d}", "5") for i in range(1, 21)],
     )
+    direct_20 = _inst(conn, isin="INE020A01011", name="Equal Co 20", ticker="EQ20")
+    _event(conn, demat, direct_20, "10", "100")
+    _price(conn, direct_20, "100")  # ₹1,000.00 direct; fund slice allocates ₹0.00
 
     lt = _report(conn, pan=PAN_A)
-    assert lt.covered_value == Decimal("0.10")
-    assert len(lt.underlying_stocks) == 10
+    assert lt.covered_value == Decimal("1000.10")
+    assert len(lt.underlying_stocks) == 11
     for u in lt.underlying_stocks:
         assert u.total_value > Decimal("0")
         assert all(s.value > Decimal("0") for s in u.sources)
         assert sum((s.value for s in u.sources), Decimal("0")) == u.total_value
+    co20 = next(u for u in lt.underlying_stocks if u.isin == "INE020A01011")
+    assert co20.total_value == Decimal("1000.00")
+    assert [(s.source_kind, s.value, s.pct_of_company) for s in co20.sources] == [
+        ("direct", Decimal("1000.00"), Decimal("100.0")),
+    ]
+    assert co20.via_names == ()
     assert (
         sum((u.total_value for u in lt.underlying_stocks), Decimal("0")) + lt.not_in_shares_value
         == lt.covered_value

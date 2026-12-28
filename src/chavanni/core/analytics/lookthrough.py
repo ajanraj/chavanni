@@ -278,7 +278,6 @@ class _ExposureAcc:
     market_cap: str | None = None
     direct_value: Decimal = ZERO
     fund_value: Decimal = ZERO
-    via_names: set[str] = field(default_factory=set)
     no_isin: bool = False
     note: str | None = None
     source_values: dict[tuple[str, int | None, str], Decimal] = field(default_factory=dict)
@@ -750,7 +749,6 @@ def _analyze_base(
         market_cap: str | None,
         no_isin: bool = False,
         note: str | None = None,
-        via: str | None = None,
     ) -> _ExposureAcc:
         acc = exposures.get(key)
         if acc is None:
@@ -771,8 +769,6 @@ def _analyze_base(
                 acc.market_cap = _clean_meta(market_cap)
             if note and not acc.note:
                 acc.note = note
-        if via:
-            acc.via_names.add(via)
         return acc
 
     def _uncovered_full_fund(
@@ -1115,7 +1111,6 @@ def _analyze_base(
                     market_cap=row_obj.market_cap,
                     no_isin=bool(slot["no_isin"]),
                     note=slot["note"] if isinstance(slot["note"], str) else None,
-                    via=h.name,
                 )
                 acc.fund_value += contrib
                 src_key = ("fund", h.instrument_id, h.name)
@@ -1312,7 +1307,6 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
                     market_cap=acc.market_cap,
                     direct_value=acc.direct_value,
                     fund_value=acc.fund_value,
-                    via_names=set(acc.via_names),
                     no_isin=acc.no_isin,
                     note=acc.note,
                     source_values=dict(acc.source_values),
@@ -1320,7 +1314,6 @@ def _merge_analyses(analyses: list[_BaseAnalysis]) -> _BaseAnalysis:
             else:
                 prev.direct_value += acc.direct_value
                 prev.fund_value += acc.fund_value
-                prev.via_names.update(acc.via_names)
                 prev.sector = prev.sector or acc.sector
                 prev.market_cap = prev.market_cap or acc.market_cap
                 prev.note = prev.note or acc.note
@@ -1576,7 +1569,7 @@ def _compute_look_through(
     underlying: list[UnderlyingExposure] = []
     for acc, total_val in exposure_values:
         # `exposure_values` filters `total_val > ZERO`; keep every non-zero source (including any
-        # negative offset) so `sum(s.value) == total_val` and `pct_of_company` shares reconcile.
+        # negative offset) so `sum(s.value) == total_val` and every `pct_of_company` divides by that total.
         sources = tuple(
             ExposureSource(
                 source_kind=skind,
@@ -1608,7 +1601,7 @@ def _compute_look_through(
                 total_pct=_pct(total_val / company_total * HUNDRED)
                 if company_total > ZERO
                 else Decimal("0.0"),
-                via_names=tuple(sorted(acc.via_names)),
+                via_names=tuple(sorted({s.name for s in sources if s.source_kind == "fund"})),
                 no_isin=acc.no_isin,
                 note=acc.note,
                 sources=sources,
