@@ -42,6 +42,7 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **File errors about vests and cover sales:** CSV and `statement-v1` errors now name the row at fault instead of the first row (#452).
 - **Set price** now shows for a share, ETF, mutual fund or gold bond held in rupees that has no price (#452).
 - **Foreign dividends:** the **Tax date** you're adding is no longer cut off, on a phone or in the side panel on a wider screen (#452).
+- **KFintech CAS stamp duty:** a stamp duty row that the PDF prints again at the top of the next page is no longer counted twice. To correct an earlier import, choose **Read this file again**. By [Akash Agarwal](https://github.com/akash2991) (#501).
 - **Holdings:** after a split or bonus, **Enter price by hand** no longer starts with the adjusted price. Saving it unchanged used to divide the price again, by [AjanRaj](https://github.com/ajanraj) (#511).
 - **Corporate actions:** the preview of a split or bonus no longer shows notes about unrelated mergers, or another person's account in one person's view, by [AjanRaj](https://github.com/ajanraj) (#512).
 - **E\*TRADE imports:** universal CSV and `statement-v1` rows for `E*TRADE` / `STOCK-PLAN` now reuse the existing `broker` account instead of creating a duplicate `demat` account, by [Jatin Rungta](https://github.com/urdarinda) (#523).
