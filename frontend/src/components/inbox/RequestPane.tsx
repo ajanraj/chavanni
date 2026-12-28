@@ -7,16 +7,18 @@ export const RequestPane: React.FC<{
   open: boolean;
   title: string;
   onClose: () => void;
+  onDiscard: () => void;
   footer: React.ReactNode;
   onClick: (e: React.MouseEvent) => void;
   paneRef: React.Ref<HTMLDivElement>;
   children: React.ReactNode;
-}> = ({ overList, open, title, onClose, footer, onClick, paneRef, children }) =>
+}> = ({ overList, open, title, onClose, onDiscard, footer, onClick, paneRef, children }) =>
   overList ? (
     <RightPanel
       open={open}
       title={title}
       onClose={onClose}
+      onDiscard={onDiscard}
       footer={footer && <div className="space-y-3" onClick={onClick}>{footer}</div>}
     >
       <div ref={paneRef} tabIndex={-1} onClick={onClick} className="rv-pane outline-none">

@@ -102,7 +102,7 @@ export function titleSaysOperation(title: string, description: string): boolean 
   if (!m) return false;
   const [, action, num, den, newIsin, day] = m;
   const said = newIsin ? `: ISIN change -> ${newIsin} (` : `: ${action} ${num}:${den} (`;
-  return title.includes(`${said}${day})`);
+  return title.endsWith(`${said}${day})`);
 }
 
 export function requestKind(item: { kind: string; change_set_kind?: string | null }): string {

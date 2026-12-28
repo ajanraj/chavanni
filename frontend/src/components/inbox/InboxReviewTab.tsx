@@ -143,7 +143,8 @@ function rowValue(
 
 /** A connected app wrote this, so any number in it can be an amount. */
 function reasonText(reason: string, privacy: boolean): string {
-  return privacy ? reason.replace(/\d[\d,.]*/g, "•••") : reason;
+  const safe = maskPanText(reason);
+  return privacy ? safe.replace(/\d[\d,.]*/g, "•••") : safe;
 }
 
 /** A title, label or quote a connected app may have written. A split keeps its ratio and date. */
@@ -206,7 +207,8 @@ const InboxReviewTab: React.FC<{
   const [ownerChoices, setOwnerChoices] = useState<Record<string, unknown>>({});
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // With `item`, it is about a request that isn't the one selected any more.
+  const [error, setError] = useState<string | { item: ReviewItemDetailDto; why: string } | null>(null);
   const [staleMessage, setStaleMessage] = useState<string | null>(null);
   const [done, setDone] = useState<{ verb: string; item: ReviewItemDetailDto } | null>(null);
   const [pdfPassword, setPdfPassword] = useState("");
@@ -338,15 +340,16 @@ const InboxReviewTab: React.FC<{
     }
   }, [items, detail, selectedId, busyAction, loadDetailAndPreview]);
 
+  /** End an action, unless another one has started since on a different request. */
+  const finished = (action: string) => setBusyAction((busy) => (busy === action ? null : busy));
+
   /** Whether the request an answer is about is still the one selected. */
   const stillSelected = (item: ReviewItemDetailDto) => selectedIdRef.current === item.id;
 
   /** Say why an action failed. A refusal can mean that the item has changed, so reload the list. */
   const actionFailed = async (err: unknown, fallback: string, item: ReviewItemDetailDto) => {
     const why = err instanceof Error ? err.message : fallback;
-    setError(
-      stillSelected(item) ? why : `${appText(item.title, item.change_set_kind, privacy)}: ${why}`
-    );
+    setError(stillSelected(item) ? why : { item, why });
     if (err instanceof ApiError && err.status === 409) await loadList();
   };
 
@@ -504,7 +507,7 @@ const InboxReviewTab: React.FC<{
         await actionFailed(err, "Failed to approve item.", detail);
       }
     } finally {
-      setBusyAction(null);
+      finished("approve");
     }
   };
 
@@ -529,7 +532,7 @@ const InboxReviewTab: React.FC<{
     } catch (err) {
       await actionFailed(err, "Failed to reject item.", detail);
     } finally {
-      setBusyAction(null);
+      finished("reject");
     }
   };
 
@@ -550,7 +553,7 @@ const InboxReviewTab: React.FC<{
     } catch (err) {
       await actionFailed(err, "Failed to reopen item.", detail);
     } finally {
-      setBusyAction(null);
+      finished("reopen");
     }
   };
 
@@ -570,7 +573,7 @@ const InboxReviewTab: React.FC<{
     } catch (err) {
       await actionFailed(err, "Failed to undo item.", detail);
     } finally {
-      setBusyAction(null);
+      finished("undo");
     }
   };
 
@@ -583,9 +586,9 @@ const InboxReviewTab: React.FC<{
       const blob = await apiBlob(`/api/review-items/${detail.id}/file`);
       use(blob, detail.filename || "statement");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load the file.");
+      await actionFailed(err, "Failed to load the file.", detail);
     } finally {
-      setBusyAction(null);
+      finished(action);
     }
   };
 
@@ -825,7 +828,9 @@ const InboxReviewTab: React.FC<{
     <>
       {error && (
         <ResultMessage tone="error" onDismiss={() => setError(null)}>
-          {error}
+          {typeof error === "string"
+            ? error
+            : `${appText(error.item.title, error.item.change_set_kind, privacy)}: ${error.why}`}
         </ResultMessage>
       )}
       {done && (
@@ -1022,6 +1027,7 @@ const InboxReviewTab: React.FC<{
             open={opened}
             title={place > 0 ? `Request ${place} of ${pendingItems.length}` : "Resolved request"}
             onClose={closeRequest}
+            onDiscard={forgetTypedPassword}
             footer={
               arrived && (
                 <>
@@ -1034,7 +1040,7 @@ const InboxReviewTab: React.FC<{
             paneRef={detailRef}
           >
             {oneAtATime && !arrived ? (
-              error ? messages : <p className="rv-late text-base text-ink-muted">Loading…</p>
+              typeof error === "string" ? messages : <p className="rv-late text-base text-ink-muted">Loading…</p>
             ) : !detail ? null : (
               <div
                 ref={sheetRef}

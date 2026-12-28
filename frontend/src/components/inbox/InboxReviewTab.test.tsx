@@ -369,7 +369,8 @@ describe("InboxReviewTab", () => {
   describe("a change set", () => {
     const show = async (
       item: Record<string, unknown>,
-      operations: Record<string, unknown>[]
+      operations: Record<string, unknown>[],
+      privacy = false
     ) => {
       const full = {
         id: 9,
@@ -409,7 +410,7 @@ describe("InboxReviewTab", () => {
           },
         };
       });
-      render(<InboxReviewTab pans={PANS} privacy={false} />);
+      render(<InboxReviewTab pans={PANS} privacy={privacy} />);
       await waitFor(() =>
         expect(screen.getByRole("button", { name: "Approve" })).toHaveProperty("disabled", false)
       );
@@ -447,6 +448,12 @@ describe("InboxReviewTab", () => {
       title: "Remove rows",
       change_set_kind: "transaction",
     };
+
+    it.each([false, true])("masks a PAN in a reason (privacy mode: %s)", async (privacy) => {
+      await show(deletions, [deletion(1, { reason: "Sent for ABCDE1234F" })], privacy);
+      const reason = screen.getByText(/Sent for/).textContent;
+      expect(reason).not.toMatch(/ABCDE/);
+    });
 
     it("doesn't link the other leg of an NPS scheme change to this leg's holding", async () => {
       await show(deletions, [

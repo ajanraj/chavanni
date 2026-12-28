@@ -31,6 +31,8 @@ export interface RightPanelProps {
   title: string;
   subtitle?: string;
   onClose: () => void;
+  /** The person chose to lose what they typed. The panel's owner may still hold it. */
+  onDiscard?: () => void;
   returnFocusKey?: unknown;
   footer?: React.ReactNode;
   children: React.ReactNode;
@@ -41,6 +43,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
   title,
   subtitle,
   onClose,
+  onDiscard,
   returnFocusKey,
   footer,
   children,
@@ -146,6 +149,7 @@ export const RightPanel: React.FC<RightPanelProps> = ({
                 onClick={() => {
                   setLeaving(null);
                   startValues.current.clear();
+                  onDiscard?.();
                   leaving.leave();
                 }}
               >
