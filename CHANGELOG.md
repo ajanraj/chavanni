@@ -9,6 +9,9 @@ Notable, user-readable changes for each Chavanni release, newest first. Each ver
 - **Exit-load terms in Tax harvesting:** each mutual fund suggestion shows the fund's published exit-load terms word for word, with their source and date, or why they aren't shown. The estimate still doesn't include exit load. Suggested by [pveleneni](https://github.com/pveleneni) (#484).
 - **Missed splits:** after you import a share sale with no matching purchase, Chavanni looks through NSE's files for a split that changed the share's ISIN and puts it in your **Inbox** to approve. It stops looking if you turn off corporate-action sync (#464).
 
+### Changed
+- **Inbox → To review** shows every request in the same order, without boxes inside boxes. Its buttons stay in one place, holdings and transactions in it are links, and on a phone it opens over the list. By [Vijay Singh](https://github.com/vijayksingh) (#498).
+
 ### Fixed
 - **Figures in tables** now line up: units, gains and returns in Holdings, NPS and the asset allocation summary, and the total row in the Glaze and Quartz themes. By [Vijay Singh](https://github.com/vijayksingh) (#516).
 - **Empty section on Overview:** selecting an empty Stocks, ETFs, NPS, Fixed/Gold or Mutual Funds view (or an empty person when your ledger already has accounts) now shows guidance for that view instead of the new-user CAMS mutual fund setup panel. Reported by [Prateek Sharma](https://github.com/pratts) (#508).
