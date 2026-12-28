@@ -329,7 +329,7 @@ def test_coverage_adds_up_with_every_uncovered_reason_and_pan_scope(tmp_path: Pa
         notes = [n for n in ov["risk_notes"] if n["note_key"].startswith("coverage:")]
         assert notes, "coverage warning must appear on Overview notes"
         body = notes[0]["body"]
-        assert "₹2,000.00" in body and "₹7,000.00" in body and "28.6%" in body
+        assert "₹2,000" in body and "₹2,000.00" not in body and "₹7,000" in body and "28.6%" in body
 
         # Every scope: bucket filters and as_of.
         stocks = client.get(
@@ -1274,11 +1274,13 @@ def test_overview_title_caps_at_99_9_when_something_is_uncovered_and_indian_grou
     notes = compute_risk_notes(ledger, cfg, dismissed={}, pan_ids=pan_ids(conn), pan=PAN_A)
     cov = next(n for n in notes if n.note_key.startswith("coverage:"))
     assert "99.9%" in cov.title and "100.0%" not in cov.title
-    # Indian digit grouping, not Western grouping.
-    assert "₹4,93,98,115.20" in cov.body
+    # Compact Indian formatting, not full paise or Western grouping.
+    assert "₹4.94 Cr" in cov.body
+    assert "₹4,93,98,115.20" not in cov.body
     assert "₹49,398,115.20" not in cov.body
     conc = next(n for n in notes if n.note_key.startswith("concentration:"))
-    assert "₹4,93,98,115.20" in conc.body
+    assert "₹4.94 Cr" in conc.body
+    assert "₹4,93,98,115.20" not in conc.body
     assert "₹49,398,115.20" not in conc.body
     conn.close()
 
