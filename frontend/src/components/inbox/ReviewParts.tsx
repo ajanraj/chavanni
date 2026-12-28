@@ -1,6 +1,7 @@
 import React, { useContext, useLayoutEffect, useRef } from "react";
 import type { components } from "../../api/schema";
 import { formatDayMonth } from "../../lib/istDate";
+import { maskPanText } from "../../lib/pan";
 import { QualityUiContext } from "../common/QualityBadge";
 import { Money } from "../money/Money";
 import { ExternalLink, FileText, Layers, Pencil } from "../ui/icons";
@@ -89,6 +90,21 @@ export function splitOwnTitle(item: { producer: string; title: string }) {
   };
 }
 
+/**
+ * Whether Chavanni's own title says all that its operation's description does: the same ratio or
+ * new ISIN, on the same day. Anything this doesn't recognise counts as not said.
+ */
+export function titleSaysOperation(title: string, description: string): boolean {
+  const m =
+    /^(?:(Split|Bonus) \S+ \((\S+?)(?::| for )(\S+?)\)|ISIN change \S+ → (\S+)) on (\d{4}-\d{2}-\d{2})$/.exec(
+      description
+    );
+  if (!m) return false;
+  const [, action, num, den, newIsin, day] = m;
+  const said = newIsin ? `: ISIN change -> ${newIsin} (` : `: ${action} ${num}:${den} (`;
+  return title.includes(`${said}${day})`);
+}
+
 export function requestKind(item: { kind: string; change_set_kind?: string | null }): string {
   if (item.kind === "statement") return "Statement";
   if (item.change_set_kind === "transaction") return "Transaction changes";
@@ -115,7 +131,10 @@ export const RequestIcon: React.FC<{ item: { kind: string; change_set_kind?: str
 
 const REFERENCE = "underline decoration-rule-strong decoration-1 underline-offset-4 hover:decoration-current";
 
-/** Opens a holding, or one of its transactions, without reloading the app. */
+/**
+ * Opens a holding, or one of its transactions, without reloading the app. The Inbox is the whole
+ * family's, so the link leaves a single person's view, which may not have the holding.
+ */
 export const HoldingLink: React.FC<{
   instrumentId: number | null | undefined;
   eventId?: number | null;
@@ -124,7 +143,7 @@ export const HoldingLink: React.FC<{
 }> = ({ instrumentId, eventId, className = REFERENCE, children }) => {
   const { navigate } = useContext(QualityUiContext);
   if (instrumentId == null) return <>{children}</>;
-  const path = `/holdings?instrument=${instrumentId}${eventId == null ? "" : `&edit_event=${eventId}`}`;
+  const path = `/holdings?instrument=${instrumentId}${eventId == null ? "" : `&edit_event=${eventId}`}&scope=family`;
   return (
     <a
       href={path}
@@ -144,7 +163,6 @@ export const HoldingLink: React.FC<{
 export const WebLink: React.FC<{ href: string; children: React.ReactNode }> = ({ href, children }) => (
   <a
     href={href}
-    title={href}
     target="_blank"
     rel="noopener noreferrer"
     className="text-accent underline decoration-accent/40 underline-offset-4 hover:decoration-current [&_svg]:ml-1.5 [&_svg]:inline [&_svg]:size-3 [&_svg]:align-baseline"
@@ -154,15 +172,16 @@ export const WebLink: React.FC<{ href: string; children: React.ReactNode }> = ({
   </a>
 );
 
+/** Links the web addresses in a text. PANs are masked in the words, but not in where a link goes. */
 export const TextWithLinks: React.FC<{ text: string }> = ({ text }) => (
   <>
     {text.split(/(https?:\/\/[^\s<>"“”]*[^\s<>"“”.,;:!?)\]])/).map((part, i) =>
       i % 2 === 1 ? (
         <WebLink key={i} href={part}>
-          {part}
+          {maskPanText(part)}
         </WebLink>
       ) : (
-        part
+        maskPanText(part)
       )
     )}
   </>

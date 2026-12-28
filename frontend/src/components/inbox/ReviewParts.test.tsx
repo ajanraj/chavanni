@@ -2,7 +2,14 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { components } from "../../api/schema";
 import { formatDayMonth } from "../../lib/istDate";
-import { FigureRow, splitOwnTitle, TextWithLinks, TotalsImpact } from "./ReviewParts";
+import {
+  FigureRow,
+  splitOwnTitle,
+  TextWithLinks,
+  titleSaysOperation,
+  TotalsImpact,
+  WebLink,
+} from "./ReviewParts";
 
 type Impact = components["schemas"]["ReviewOverallImpactDto"];
 
@@ -62,7 +69,45 @@ describe("splitOwnTitle", () => {
   });
 });
 
+describe("titleSaysOperation", () => {
+  const says = (action: string, description: string) =>
+    titleSaysOperation(`Sample Industries Ltd: ${action} (2026-12-22)`, description);
+
+  it("finds the same ratio or new ISIN on the same day", () => {
+    expect(says("Bonus 1:10", "Bonus INE000X01010 (1 for 10) on 2026-12-22")).toBe(true);
+    expect(says("Split 10:1", "Split INE000X01010 (10:1) on 2026-12-22")).toBe(true);
+    expect(
+      says("ISIN change -> INE000X01028", "ISIN change INE000X01010 → INE000X01028 on 2026-12-22")
+    ).toBe(true);
+  });
+
+  it("doesn't take a title for the whole story when a detail is missing or differs", () => {
+    expect(says("ISIN change", "ISIN change INE000X01010 → INE000X01028 on 2026-12-22")).toBe(false);
+    expect(says("Split 10:1", "Split INE000X01010 (5:1) on 2026-12-22")).toBe(false);
+    expect(says("Split 10:1", "Split INE000X01010 (10:1) on 2026-12-23")).toBe(false);
+    expect(says("Split 2:1 or Bonus 1:1", "Split INE000X01010 (2:1) on 2026-12-22")).toBe(false);
+    expect(says("Demerger", "Demerger INE000X01010 → Sample Two (1:1) on 2026-12-22")).toBe(false);
+  });
+});
+
+describe("WebLink", () => {
+  it("doesn't show a PAN from its address on hover", () => {
+    const { container } = render(
+      <WebLink href="https://example.org/ABCDE1234F/notice">Notice</WebLink>
+    );
+    expect(container.querySelector("[title]")).toBeNull();
+  });
+});
+
 describe("TextWithLinks", () => {
+  it("masks a PAN in the words, and still links to the right address", () => {
+    const { container } = render(
+      <TextWithLinks text="For ABCDE1234F, see https://example.org/ABCDE1234F" />
+    );
+    expect(container.textContent).not.toContain("ABCDE1234F");
+    expect(screen.getByRole("link").getAttribute("href")).toBe("https://example.org/ABCDE1234F");
+  });
+
   it("links a web address without the full stop after it, and changes no words", () => {
     const text = "See https://example.org/filing/88. Then approve.";
     const { container } = render(<TextWithLinks text={text} />);

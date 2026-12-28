@@ -49,6 +49,7 @@ import {
   splitOwnTitle,
   outcome,
   TextWithLinks,
+  titleSaysOperation,
   TotalsImpact,
   WebLink,
 } from "./ReviewParts";
@@ -159,6 +160,9 @@ function appText(
 /** The request to open again on the way back from a holding. */
 const cameFrom: { current: number | null } = { current: null };
 
+/** A statement's rows past this many are counted, not listed. */
+const MOST_ROWS = 100;
+
 const ONE_AT_A_TIME = "(max-width: 1023.98px)";
 
 /** The request this browser history entry has open over the list. */
@@ -207,6 +211,8 @@ const InboxReviewTab: React.FC<{
   const [done, setDone] = useState<{ verb: string; item: ReviewItemDetailDto } | null>(null);
   const [pdfPassword, setPdfPassword] = useState("");
   const [passwordRequired, setPasswordRequired] = useState(false);
+  const passwordRequiredRef = useRef(false);
+  passwordRequiredRef.current = passwordRequired;
   const [columnsMessage, setColumnsMessage] = useState<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const listReqSeqRef = useRef(0);
@@ -264,6 +270,8 @@ const InboxReviewTab: React.FC<{
       { keepError = false }: { keepError?: boolean } = {}
     ) => {
       const reqId = ++detailReqSeqRef.current;
+      // A refresh this replaces won't clear its own busy state.
+      setBusyAction((busy) => (busy === "preview" ? null : busy));
       setLoadingDetail(true);
       if (!keepError) setError(null);
       setStaleMessage(null);
@@ -330,9 +338,15 @@ const InboxReviewTab: React.FC<{
     }
   }, [items, detail, selectedId, busyAction, loadDetailAndPreview]);
 
+  /** Whether the request an answer is about is still the one selected. */
+  const stillSelected = (item: ReviewItemDetailDto) => selectedIdRef.current === item.id;
+
   /** Say why an action failed. A refusal can mean that the item has changed, so reload the list. */
-  const actionFailed = async (err: unknown, fallback: string) => {
-    setError(err instanceof Error ? err.message : fallback);
+  const actionFailed = async (err: unknown, fallback: string, item: ReviewItemDetailDto) => {
+    const why = err instanceof Error ? err.message : fallback;
+    setError(
+      stillSelected(item) ? why : `${appText(item.title, item.change_set_kind, privacy)}: ${why}`
+    );
     if (err instanceof ApiError && err.status === 409) await loadList();
   };
 
@@ -345,9 +359,26 @@ const InboxReviewTab: React.FC<{
     if (openInHistory() === null) window.history.pushState({ reviewItem: id }, "");
   };
 
+  /**
+   * Forget a password typed but not used yet. One that has opened the file is kept, because
+   * Approve sends it again.
+   */
+  const forgetTypedPassword = useCallback(() => {
+    if (!passwordRequiredRef.current) return;
+    // An unlock still on its way must not open the file after the owner has left.
+    detailReqSeqRef.current += 1;
+    setBusyAction((busy) => (busy === "preview" ? null : busy));
+    setLoadingDetail(false);
+    setPdfPassword("");
+  }, []);
+
   const closeRequest = () => {
-    if (openInHistory() !== null) window.history.back();
-    else setOpened(false);
+    if (openInHistory() !== null) {
+      window.history.back();
+      return;
+    }
+    forgetTypedPassword();
+    setOpened(false);
   };
 
   // A wide window has room for both, so nothing is open over the list any more.
@@ -379,11 +410,12 @@ const InboxReviewTab: React.FC<{
         return;
       }
       if (id !== null) setSelectedId(id);
+      else forgetTypedPassword();
       setOpened(id !== null);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, []);
+  }, [forgetTypedPassword]);
 
   // The pressed button is gone once the item changes state; keep the keyboard where it was.
   useEffect(() => {
@@ -427,7 +459,7 @@ const InboxReviewTab: React.FC<{
       if (needsColumnsMatched(err)) {
         setPreview(null);
         setColumnsMessage(msg);
-      } else await actionFailed(err, msg);
+      } else await actionFailed(err, msg, detail);
     } finally {
       if (detailReqSeqRef.current === reqId) {
         setBusyAction(null);
@@ -452,22 +484,24 @@ const InboxReviewTab: React.FC<{
           ...(pdfPassword ? { password: pdfPassword } : {}),
         }),
       });
-      setDetail(updated);
-      setPreview(null);
-      setPdfPassword("");
-      setPasswordRequired(false);
+      if (stillSelected(updated)) {
+        setDetail(updated);
+        setPreview(null);
+        setPdfPassword("");
+        setPasswordRequired(false);
+      }
       setDone({ verb: "Approved", item: updated });
       await loadList();
       await onMutated?.();
     } catch (err) {
-      if (isPreviewStaleError(err)) {
+      if (isPreviewStaleError(err) && stillSelected(detail)) {
         setStaleMessage(
           err instanceof Error
             ? err.message
             : "This preview is out of date. Refresh preview to review the latest impact."
         );
       } else {
-        await actionFailed(err, "Failed to approve item.");
+        await actionFailed(err, "Failed to approve item.", detail);
       }
     } finally {
       setBusyAction(null);
@@ -485,13 +519,15 @@ const InboxReviewTab: React.FC<{
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),
       });
-      setDetail(updated);
-      setPreview(null);
+      if (stillSelected(updated)) {
+        setDetail(updated);
+        setPreview(null);
+      }
       setDone({ verb: "Rejected", item: updated });
       await loadList();
       await onMutated?.();
     } catch (err) {
-      await actionFailed(err, "Failed to reject item.");
+      await actionFailed(err, "Failed to reject item.", detail);
     } finally {
       setBusyAction(null);
     }
@@ -506,13 +542,13 @@ const InboxReviewTab: React.FC<{
       const updated = await apiJson<ReviewItemDetailDto>(`/api/review-items/${detail.id}/reopen`, {
         method: "POST",
       });
-      setDetail(updated);
+      if (stillSelected(updated)) setDetail(updated);
       setDone({ verb: "Reopened", item: updated });
       await loadList();
-      await loadDetailAndPreview(updated.id);
+      if (stillSelected(updated)) await loadDetailAndPreview(updated.id);
       await onMutated?.();
     } catch (err) {
-      await actionFailed(err, "Failed to reopen item.");
+      await actionFailed(err, "Failed to reopen item.", detail);
     } finally {
       setBusyAction(null);
     }
@@ -527,12 +563,12 @@ const InboxReviewTab: React.FC<{
       const updated = await apiJson<ReviewItemDetailDto>(`/api/review-items/${detail.id}/undo`, {
         method: "POST",
       });
-      setDetail(updated);
+      if (stillSelected(updated)) setDetail(updated);
       setDone({ verb: "Undid", item: updated });
       await loadList();
       await onMutated?.();
     } catch (err) {
-      await actionFailed(err, "Failed to undo item.");
+      await actionFailed(err, "Failed to undo item.", detail);
     } finally {
       setBusyAction(null);
     }
@@ -687,17 +723,27 @@ const InboxReviewTab: React.FC<{
       "Open this holding to enter the exact terms from the official circular, or ask an AI agent connected via MCP to propose the full details."
   );
   const purposeText = String(detail?.options?.[0]?.operations?.[0]?.purpose_text ?? "");
+  /** A scheme change's other leg is in another holding, so its own row has to name it. */
+  const linkedHolding = (op: ReviewChangeSetOpEffectDto, eventId: number) =>
+    csOps.find((o) => o.event_id === eventId)?.instrument_id ??
+    (op.linked_group_id?.startsWith("rsu:") ? op.instrument_id : null);
   const holdingId = detail?.target_instrument_id ?? csPrev?.target_instrument_id;
-  // Chavanni's own title already says its one operation; an app's title may not.
   const shownOps = csOps.filter(
     (o) =>
-      !(ownTitle && csOps.length === 1 && o.status === "ready") &&
+      !(
+        detail &&
+        ownTitle &&
+        csOps.length === 1 &&
+        o.status === "ready" &&
+        titleSaysOperation(detail.title, o.description)
+      ) &&
       !(detail?.needs_details && o.message === guidance)
   );
 
   const gainsYears = csPrev?.gains_impacts ?? [];
 
   const stmtRows = stmtPrev?.diff_events ?? [];
+  const shownRows = stmtRows.slice(0, MOST_ROWS);
   const stmtAccounts = new Set(stmtRows.map((r) => r.account_label));
   const accountInHeading = Number(stmtPrev?.new_count) > 0 && stmtAccounts.size === 1;
   const stmtCounts = stmtPrev
@@ -712,14 +758,18 @@ const InboxReviewTab: React.FC<{
     : [];
   const isHoldingNote = (w: string) =>
     /^Holdings (for .+: (adds|removes) [^;]+|unchanged for .+)\.$/.test(w);
-  // A note that one row already says ("+60 units") isn't repeated.
+  // A note that one row on the screen already says ("+60 units") isn't repeated.
   const stmtNotes: string[] = [];
   const signByRow = new Map<number, string>();
   for (const note of (stmtPrev?.warnings ?? []).filter(isHoldingNote)) {
     const m = /^Holdings for (.+): (adds|removes) (.+)\.$/.exec(note);
     const own = stmtRows.filter((row) => row.instrument_name === m?.[1]);
     const saidByRow =
-      own.length === 1 && own[0].status === "new" && hasUnits(own[0]) && unitsText(own[0].quantity) === m?.[3];
+      own.length === 1 &&
+      shownRows.includes(own[0]) &&
+      own[0].status === "new" &&
+      hasUnits(own[0]) &&
+      unitsText(own[0].quantity) === m?.[3];
     if (m && saidByRow) {
       signByRow.set(own[0].row_index, m[2] === "adds" ? "+" : "−");
     } else {
@@ -1395,7 +1445,7 @@ const InboxReviewTab: React.FC<{
                                         {(op.linked_event_ids ?? []).map((id, i) => (
                                           <React.Fragment key={id}>
                                             {i > 0 && ", "}
-                                            <HoldingLink instrumentId={op.instrument_id} eventId={id}>
+                                            <HoldingLink instrumentId={linkedHolding(op, id)} eventId={id}>
                                               #{id}
                                             </HoldingLink>
                                           </React.Fragment>
@@ -1539,9 +1589,7 @@ const InboxReviewTab: React.FC<{
                               {privacy ? (
                                 appText(ev.quote, detail.change_set_kind, privacy)
                               ) : (
-                                <TextWithLinks
-                                  text={appText(ev.quote, detail.change_set_kind, privacy)}
-                                />
+                                <TextWithLinks text={ev.quote} />
                               )}
                             </q>
                           )}
@@ -1859,16 +1907,16 @@ const InboxReviewTab: React.FC<{
 
                     <section className="rv-part">
                       <PartHeading tone="lead">
-                        {stmtPrev.new_count === 0
-                          ? "Adds no transactions"
-                          : `Adds ${stmtPrev.new_count} transaction${stmtPrev.new_count === 1 ? "" : "s"}`}
-                        {accountInHeading && ` to ${[...stmtAccounts][0]}`}
+                        {/* Counts the file's new rows. Conflicts can be saved too, if the owner says so. */}
+                        {stmtPrev.new_count === 0 ? "No" : stmtPrev.new_count} new transaction
+                        {stmtPrev.new_count === 1 ? "" : "s"}
+                        {accountInHeading && ` for ${[...stmtAccounts][0]}`}
                         {stmtCounts.length > 0 && (
                           <span className="text-ink-muted"> · {stmtCounts.join(" · ")}</span>
                         )}
                       </PartHeading>
                       <ul className="rv-part">
-                        {stmtRows.slice(0, 100).map((ev) => (
+                        {shownRows.map((ev) => (
                           <FigureRow
                             key={ev.row_index}
                             name={
@@ -1994,9 +2042,9 @@ const InboxReviewTab: React.FC<{
                           </FigureRow>
                         ))}
                       </ul>
-                      {stmtRows.length > 100 && (
+                      {stmtRows.length > shownRows.length && (
                         <p className="text-sm text-ink-muted">
-                          The first 100 of {stmtRows.length} rows.
+                          The first {shownRows.length} of {stmtRows.length} rows.
                         </p>
                       )}
                     </section>

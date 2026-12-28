@@ -945,6 +945,7 @@ const AppRoot: React.FC = () => {
     const params = new URLSearchParams(queryPart || hashPart);
     const pid = params.get("pan_id");
     if (pid && hasPan(pid)) setSelectedPan(pid);
+    else if (params.get("scope") === "family") setSelectedPan("");
     const fyParam = target === "tax" ? params.get("fy") : null;
     if (fyParam) setSelectedFy(fyParam);
     const tabParam = params.get("tab");
