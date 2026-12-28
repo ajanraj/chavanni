@@ -47,7 +47,7 @@ const GLOSSARY = {
   SEBI_OVERLAP: {
     term: "Pairwise Overlap (Σ min(wA, wB))",
     explanation:
-      "SEBI's Feb-2026 mutual-fund overlap formula — Σ min(wA, wB) across shared equity stocks, excluding hedged/arbitrage positions — applied to disclosed mutual funds and ETFs alike. Above 40% is heavy overlap.",
+      "SEBI's Feb-2026 mutual-fund overlap formula — Σ min(wA, wB) across shared equity stocks, excluding hedged/arbitrage positions — applied to disclosed mutual funds and ETFs alike. 40% or more is heavy overlap.",
   },
   INTRADAY_SPECULATIVE: {
     term: "Speculative / intraday (not verified)",

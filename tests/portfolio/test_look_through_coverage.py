@@ -2350,9 +2350,19 @@ def test_etf_overlap_in_matrix_mcp_and_risk_notes(tmp_path: Path) -> None:
 
     ledger = load_ledger(conn, as_of=TODAY)
     lt = compute_look_through(ledger, pan=PAN_A)
-    pair = next(c for c in lt.overlap_matrix if c.scheme_a_id == fund and c.scheme_b_id == etf)
-    assert pair.overlap_pct == Decimal("45.0")
-    assert pair.common_stocks == 2
+    by_pair = {(c.scheme_a_id, c.scheme_b_id): c for c in lt.overlap_matrix}
+    pair = by_pair[(fund, etf)]
+    mirror = by_pair[(etf, fund)]
+    assert (pair.overlap_pct, pair.common_stocks) == (Decimal("45.0"), 2)
+    assert (mirror.overlap_pct, mirror.common_stocks) == (pair.overlap_pct, pair.common_stocks)
+    from chavanni.core.analytics.lookthrough import overlap
+
+    assert (by_pair[(fund, fund)].overlap_pct, by_pair[(fund, fund)].common_stocks) == overlap(
+        ledger.mf_holdings[fund], ledger.mf_holdings[fund]
+    )
+    assert (by_pair[(etf, etf)].overlap_pct, by_pair[(etf, etf)].common_stocks) == overlap(
+        ledger.mf_holdings[etf], ledger.mf_holdings[etf]
+    )
 
     # REST API and MCP agree verbatim, including high_overlap_pairs.
     with _client(cfg, conn) as client:
