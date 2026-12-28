@@ -5463,6 +5463,22 @@ export interface components {
             /** Newest Date */
             newest_date: string;
         };
+        /** ExposureSourceDto */
+        ExposureSourceDto: {
+            /**
+             * Source Kind
+             * @description direct or fund.
+             */
+            source_kind: string;
+            /** Instrument Id */
+            instrument_id: number | null;
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+            /** Pct Of Company */
+            pct_of_company: string;
+        };
         /** ExtAppRunRequest */
         ExtAppRunRequest: {
             /**
@@ -11461,6 +11477,11 @@ export interface components {
              * @description Plain note, for example a missing ISIN.
              */
             note?: string | null;
+            /**
+             * Sources
+             * @description Per-source value breakdown summing to total_value (direct holding and each fund/ETF).
+             */
+            sources?: components["schemas"]["ExposureSourceDto"][];
         };
         /**
          * UndoDecisionDto
